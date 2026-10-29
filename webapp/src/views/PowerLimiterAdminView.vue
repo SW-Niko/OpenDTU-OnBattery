@@ -53,6 +53,7 @@
                         :key="idx"
                         :label="$t('powerlimiteradmin.GovernInverter', { name: inverterName(inv.serial) })"
                         v-model="inv.is_governed"
+                        @update:model-value="inv.use_atf = false"
                         type="checkbox"
                         wide
                     />
@@ -146,7 +147,7 @@
                                 {{ $t('powerlimiteradmin.PowerSource') }}
                             </label>
                             <div class="col-sm-8">
-                                <select class="form-select" v-model="inv.power_source">
+                                <select class="form-select" v-model="inv.power_source" @change="inv.use_atf = false">
                                     <option
                                         v-for="provider in powerSourceList"
                                         :key="provider.key"
@@ -164,6 +165,17 @@
                             v-if="inv.power_source == 2 || inv.power_source == 0"
                             v-model="inv.allow_standby"
                             type="checkbox"
+                            wide
+                        />
+
+                        <InputElement
+                            v-if="inv.power_source == 0"
+                            :label="$t('powerlimiteradmin.UseATF')"
+                            :tooltip="$t('powerlimiteradmin.UseATFHint')"
+                            :placeholder="inv.serial"
+                            v-model="inv.use_atf"
+                            type="checkbox"
+                            :disabled="isATFFull && !inv.use_atf"
                             wide
                         />
 
@@ -641,6 +653,9 @@ export default defineComponent({
         hasBatteryInterface(): boolean {
             const meta = this.powerLimiterMetaData;
             return meta.battery_enabled && this.governingBatteryPoweredInverters;
+        },
+        isATFFull(): boolean {
+            return this.governedBatteryPoweredInverters.filter((inv) => inv.use_atf).length >= 4;
         },
     },
     methods: {
