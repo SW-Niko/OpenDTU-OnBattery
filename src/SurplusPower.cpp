@@ -199,7 +199,7 @@ void SurplusClass::loop(void) {
     if (DTU_LOG_IS_DEBUG) {
 
         std::shared_lock<std::shared_mutex> slock(_mutex);
-        printReport();
+        if (_stageIActive || _stageIIActive) { printReport(); }
     } // end of shared lock
 }
 
