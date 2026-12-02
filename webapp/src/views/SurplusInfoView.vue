@@ -8,7 +8,12 @@
         <CardElement :text="$t('surplusinfo.GeneralHeader')" textVariant="text-bg-primary" add-space table>
             <div class="card-body">
                 <div class="table-responsive">
-                    <table class="table table-striped table-hover">
+                    <table class="table table-striped table-hover surplus-info-table">
+                        <colgroup>
+                            <col />
+                            <col />
+                            <col class="unit-column" />
+                        </colgroup>
                         <tbody>
                             <tr>
                                 <th scope="row">{{ $t('surplusinfo.Status') }}</th>
@@ -40,7 +45,12 @@
             <CardElement :text="$t('surplusinfo.StateHeader')" textVariant="text-bg-primary" add-space table>
                 <div class="card-body">
                     <div class="table-responsive">
-                        <table class="table table-striped table-hover">
+                        <table class="table table-striped table-hover surplus-info-table">
+                            <colgroup>
+                                <col />
+                                <col />
+                                <col class="unit-column" />
+                            </colgroup>
                             <tbody>
                                 <tr>
                                     <th scope="row">{{ $t('surplusinfo.State') }}</th>
@@ -92,7 +102,12 @@
             <CardElement :text="$t('surplusinfo.BulkHeader')" textVariant="text-bg-primary" add-space table>
                 <div class="card-body">
                     <div class="table-responsive">
-                        <table class="table table-striped table-hover">
+                        <table class="table table-striped table-hover surplus-info-table">
+                            <colgroup>
+                                <col />
+                                <col />
+                                <col class="unit-column" />
+                            </colgroup>
                             <tbody>
                                 <tr>
                                     <th scope="row">{{ $t('surplusinfo.BulkEnabled') }}</th>
@@ -183,7 +198,12 @@
             <CardElement :text="$t('surplusinfo.AbsorptionHeader')" textVariant="text-bg-primary" add-space table>
                 <div class="card-body">
                     <div class="table-responsive">
-                        <table class="table table-striped table-hover">
+                        <table class="table table-striped table-hover surplus-info-table">
+                            <colgroup>
+                                <col />
+                                <col />
+                                <col class="unit-column" />
+                            </colgroup>
                             <tbody>
                                 <tr>
                                     <th scope="row">{{ $t('surplusinfo.AbsorptionEnabled') }}</th>
@@ -270,3 +290,9 @@ export default defineComponent({
     },
 });
 </script>
+
+<style scoped>
+table.surplus-info-table .unit-column {
+    width: 3rem;
+}
+</style>
