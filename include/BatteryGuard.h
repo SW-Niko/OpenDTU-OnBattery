@@ -33,13 +33,15 @@ class BatteryGuardClass : public InterfaceProviderRT {
 
         // public methods without lock
         void init(Scheduler& scheduler);
+        bool isCurrentCompensationEnabled() const { return _useCurrentCompensation; }
 
         // public methods with unique lock
         enum class UpdateSource : uint8_t { BATTERY, DPL, BATTERY_GUARD, STARTUP };
         void updateSettings(UpdateSource const source = UpdateSource::STARTUP);
         std::optional<bool> isStopThresholdReached(bool const inStateStop);
         uint16_t calculatePowerLimit(uint16_t const requestedPower, uint16_t const nowPower, uint32_t const nowMillis);
-        void calculateRechargeHelper(void);
+        uint16_t calculatePowerLimitSmartBuffer(uint16_t const requestedPower) const;
+        bool calculateRechargeHelper(void);
 
         // public getter methods with shared lock
         void serializeInfo(JsonObject const& start) const;
@@ -50,11 +52,12 @@ class BatteryGuardClass : public InterfaceProviderRT {
         std::optional<float> getVoltageStartThreshold(void) const;
         std::optional<float> getSoCStopThreshold(void) const;
         std::optional<float> getSoCStartThreshold(void) const;
+        uint16_t getUpperPowerLimitUsed(void) const;
         bool isUseOfExcessiveSolarPowerAllowed(void) const;
         bool isRechargeHelperInStateStart(void) const { std::shared_lock lock(_mutex); return (_hState == HState::START); }
 
         String getIdRT() const override { return "battery_guard"; }
-        void serializeRT(JsonObject obj) const override;
+        void serializeRT(JsonObject root) const override;
         void deserializeRT(JsonObject obj) override;
 
     private:
@@ -171,10 +174,8 @@ class BatteryGuardClass : public InterfaceProviderRT {
         enum class HState : uint8_t { OFF, ERROR, START, IDLE, STAGE1, STAGE2, STAGE3 };
 
         void resetRechargeHelper(void);
-        bool gRechargeTimeTrigger(time_t const nowEpoch);
         bool thresholdsValid(float startMinDPL, float stopMinDPL, float startMax, float stopMax) const;
         void printRechargeReport(void) const;
-        std::optional<uint16_t> gDaysSinceLastFullyCharged(time_t epochFull, time_t epochNow);
         frozen::string const& gRechargeStateText(HState const state) const;
 
         HState _hState = HState::OFF;                       // shared data, state machine
@@ -185,8 +186,7 @@ class BatteryGuardClass : public InterfaceProviderRT {
         std::optional<float> _oSoCStartThreshold;           // shared data, battery SoC start threshold, std::nullopt if not active
         std::optional<float> _oSoCStopThreshold;            // shared data, battery SoC stop threshold, std::nullopt if not active
         bool _configError = false;                          // true if a configuration error was detected
-        bool _lastTimeTrigger = false;                      // true if the trigger was already activated within the time window.
-        time_t _fallbackSoCEpoch = 0;                       // fallback epoch if the 100% SoC epoch is not available
+        bool _useSmartBufferInverter = false;               // true if smart buffer inverter is used, false otherwise
 };
 
 extern BatteryGuardClass BatteryGuard;
