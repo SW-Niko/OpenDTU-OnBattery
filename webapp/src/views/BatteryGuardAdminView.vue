@@ -68,7 +68,9 @@
                             :tooltip="$t('batteryguardadmin.LowVoltageLimiterHint')"
                             wide
                             :disabled="
-                                batteryGuardConfig.recharge_helper_enabled && !batteryGuardConfig.use_voltage_thresholds
+                                batteryGuardConfig.recharge_helper_enabled &&
+                                batteryGuardConfig.duration_stage1 > 0 &&
+                                !batteryGuardConfig.use_voltage_thresholds
                             "
                         />
 
@@ -94,7 +96,7 @@
                             min="0"
                             max="50"
                             step="0.1"
-                            postfix="mOhm"
+                            postfix="mΩ"
                             :tooltip="$t('batteryguardadmin.InternalResistanceHint')"
                             wide
                         />
@@ -132,117 +134,259 @@
                             wide
                         />
 
-                        <InputElement
-                            :label="$t('batteryguardadmin.RechargeHelperUseVoltage')"
-                            v-model="batteryGuardConfig.use_voltage_thresholds"
-                            type="checkbox"
-                            :tooltip="$t('batteryguardadmin.RechargeHelperUseVoltageHint')"
-                            wide
-                            :disabled="
-                                batteryGuardConfig.voltage_drop_compensation_enabled &&
-                                batteryGuardConfig.low_voltage_limiter_enabled
-                            "
-                        />
+                        <hr />
+
+                        <h5 class="row fs-6">
+                            <span class="col-sm-4 text-sm-end">
+                                {{ $t('batteryguardadmin.RechargeSection', { number: 1 }) }}
+                                <BIconInfoCircle v-tooltip :title="$t('batteryguardadmin.RechargeStage1Hint')" />
+                            </span>
+                            <span class="col-sm-8">{{ $t('batteryguardadmin.RechargeStage1') }}</span>
+                        </h5>
 
                         <InputElement
-                            :label="$t('batteryguardadmin.RechargeIdle')"
+                            id="batteryGuardDurationIdle"
+                            :label="$t('batteryguardadmin.RechargeDuration')"
                             v-model="batteryGuardConfig.duration_idle"
                             type="number"
-                            min="0"
+                            min="1"
                             max="60"
                             step="1"
                             :postfix="$t('batteryguardadmin.Days')"
-                            :tooltip="$t('batteryguardadmin.RechargeIdleHint')"
                             wide
                         />
 
+                        <hr />
+
+                        <h5 class="row fs-6">
+                            <span class="col-sm-4 text-sm-end">
+                                {{ $t('batteryguardadmin.RechargeSection', { number: 2 }) }}
+                                <BIconInfoCircle v-tooltip :title="$t('batteryguardadmin.RechargeStage2Hint')" />
+                            </span>
+                            <span class="col-sm-8">{{ $t('batteryguardadmin.RechargeStage2') }}</span>
+                        </h5>
+
                         <InputElement
-                            :label="$t('batteryguardadmin.RechargeStage1')"
-                            v-model="batteryGuardConfig.duration_stage1"
+                            id="batteryGuardDurationStage1"
+                            :label="$t('batteryguardadmin.RechargeDuration')"
+                            :model-value="batteryGuardConfig.duration_stage1"
+                            @update:model-value="updateDurationStage1"
                             type="number"
                             min="0"
                             max="30"
                             step="1"
                             :postfix="$t('batteryguardadmin.Days')"
-                            :tooltip="$t('batteryguardadmin.RechargeStage1Hint')"
+                            :tooltip="$t('batteryguardadmin.RechargeDurationHint')"
                             wide
                         />
 
+                        <template v-if="batteryGuardConfig.duration_stage1 > 0">
+                            <InputElement
+                                :label="$t('batteryguardadmin.RechargeHelperUseVoltage')"
+                                v-model="batteryGuardConfig.use_voltage_thresholds"
+                                type="checkbox"
+                                :tooltip="$t('batteryguardadmin.RechargeHelperUseVoltageHint')"
+                                wide
+                                :disabled="
+                                    batteryGuardConfig.voltage_drop_compensation_enabled &&
+                                    batteryGuardConfig.low_voltage_limiter_enabled
+                                "
+                            />
+
+                            <template v-if="batteryGuardConfig.use_voltage_thresholds">
+                                <InputElement
+                                    :label="$t('batteryguardadmin.RechargeDplStartThreshold')"
+                                    :model-value="batteryGuardConfig.dpl_start_threshold"
+                                    type="number"
+                                    postfix="V"
+                                    wide
+                                    disabled
+                                />
+
+                                <InputElement
+                                    :label="$t('batteryguardadmin.RechargeMaxStartThreshold')"
+                                    v-model="batteryGuardConfig.max_start_threshold"
+                                    :class="{
+                                        'input-warning':
+                                            isThresholdWarning(
+                                                batteryGuardConfig.max_start_threshold,
+                                                batteryGuardConfig.dpl_start_threshold
+                                            ) ||
+                                            isStopThresholdAboveStart(
+                                                batteryGuardConfig.max_start_threshold,
+                                                batteryGuardConfig.max_stop_threshold
+                                            ),
+                                    }"
+                                    type="number"
+                                    min="0"
+                                    max="100"
+                                    step="0.1"
+                                    postfix="V"
+                                    :tooltip="$t('batteryguardadmin.RechargeMaxStartHint')"
+                                    wide
+                                />
+
+                                <InputElement
+                                    :label="$t('batteryguardadmin.RechargeDplStopThreshold')"
+                                    :model-value="batteryGuardConfig.dpl_stop_threshold"
+                                    type="number"
+                                    postfix="V"
+                                    wide
+                                    disabled
+                                />
+
+                                <InputElement
+                                    :label="$t('batteryguardadmin.RechargeMaxStopThreshold')"
+                                    v-model="batteryGuardConfig.max_stop_threshold"
+                                    :class="{
+                                        'input-warning':
+                                            isThresholdWarning(
+                                                batteryGuardConfig.max_stop_threshold,
+                                                batteryGuardConfig.dpl_stop_threshold
+                                            ) ||
+                                            isStopThresholdAboveStart(
+                                                batteryGuardConfig.max_start_threshold,
+                                                batteryGuardConfig.max_stop_threshold
+                                            ),
+                                    }"
+                                    type="number"
+                                    min="0"
+                                    max="100"
+                                    step="0.1"
+                                    postfix="V"
+                                    :tooltip="$t('batteryguardadmin.RechargeMaxStopHint')"
+                                    wide
+                                />
+                            </template>
+
+                            <template v-else>
+                                <InputElement
+                                    :label="$t('batteryguardadmin.RechargeDplStartThreshold')"
+                                    :model-value="batteryGuardMetaData.dpl_soc_start_threshold"
+                                    type="number"
+                                    postfix="%"
+                                    wide
+                                    disabled
+                                />
+
+                                <InputElement
+                                    :label="$t('batteryguardadmin.RechargeMaxStartThreshold')"
+                                    v-model="batteryGuardConfig.max_soc_start_threshold"
+                                    :class="{
+                                        'input-warning':
+                                            isThresholdWarning(
+                                                batteryGuardConfig.max_soc_start_threshold,
+                                                batteryGuardMetaData.dpl_soc_start_threshold
+                                            ) ||
+                                            isStopThresholdAboveStart(
+                                                batteryGuardConfig.max_soc_start_threshold,
+                                                batteryGuardConfig.max_soc_stop_threshold
+                                            ),
+                                    }"
+                                    type="number"
+                                    min="0"
+                                    max="100"
+                                    step="1"
+                                    postfix="%"
+                                    :tooltip="$t('batteryguardadmin.RechargeMaxStartHint')"
+                                    wide
+                                />
+
+                                <InputElement
+                                    :label="$t('batteryguardadmin.RechargeDplStopThreshold')"
+                                    :model-value="batteryGuardMetaData.dpl_soc_stop_threshold"
+                                    type="number"
+                                    postfix="%"
+                                    wide
+                                    disabled
+                                />
+
+                                <InputElement
+                                    :label="$t('batteryguardadmin.RechargeMaxStopThreshold')"
+                                    v-model="batteryGuardConfig.max_soc_stop_threshold"
+                                    :class="{
+                                        'input-warning':
+                                            isThresholdWarning(
+                                                batteryGuardConfig.max_soc_stop_threshold,
+                                                batteryGuardMetaData.dpl_soc_stop_threshold
+                                            ) ||
+                                            isStopThresholdAboveStart(
+                                                batteryGuardConfig.max_soc_start_threshold,
+                                                batteryGuardConfig.max_soc_stop_threshold
+                                            ),
+                                    }"
+                                    type="number"
+                                    min="0"
+                                    max="100"
+                                    step="1"
+                                    postfix="%"
+                                    :tooltip="$t('batteryguardadmin.RechargeMaxStopHint')"
+                                    wide
+                                />
+                            </template>
+                        </template>
+
+                        <hr />
+
+                        <h5 class="row fs-6">
+                            <span class="col-sm-4 text-sm-end">
+                                {{ $t('batteryguardadmin.RechargeSection', { number: 3 }) }}
+                                <BIconInfoCircle v-tooltip :title="$t('batteryguardadmin.RechargeStage3Hint')" />
+                            </span>
+                            <span class="col-sm-8">{{ $t('batteryguardadmin.RechargeStage3') }}</span>
+                        </h5>
+
                         <InputElement
-                            :label="$t('batteryguardadmin.RechargeStage2')"
+                            id="batteryGuardDurationStage2"
+                            :label="$t('batteryguardadmin.RechargeDuration')"
                             v-model="batteryGuardConfig.duration_stage2"
                             type="number"
                             min="0"
                             max="30"
                             step="1"
                             :postfix="$t('batteryguardadmin.Days')"
-                            :tooltip="$t('batteryguardadmin.RechargeStage2Hint')"
+                            :tooltip="$t('batteryguardadmin.RechargeDurationHint')"
                             wide
                         />
 
-                        <template v-if="batteryGuardConfig.use_voltage_thresholds">
+                        <template v-if="batteryGuardConfig.duration_stage2 > 0">
                             <InputElement
-                                :label="$t('batteryguardadmin.RechargeMaxStartThreshold')"
-                                v-model="batteryGuardConfig.max_start_threshold"
+                                :label="$t('batteryguardadmin.RechargeDplPowerLimit')"
+                                :model-value="batteryGuardMetaData.upper_power_limit_used"
                                 type="number"
-                                min="0"
-                                max="100"
-                                step="0.1"
-                                postfix="V"
-                                :tooltip="$t('batteryguardadmin.RechargeMaxStartHint')"
+                                postfix="W"
                                 wide
+                                disabled
                             />
 
                             <InputElement
-                                :label="$t('batteryguardadmin.RechargeMaxStopThreshold')"
-                                v-model="batteryGuardConfig.max_stop_threshold"
+                                :label="$t('batteryguardadmin.RechargePowerLimit')"
+                                v-model="batteryGuardConfig.upper_power_limit"
+                                :class="{
+                                    'input-warning':
+                                        typeof batteryGuardConfig.upper_power_limit === 'number' &&
+                                        batteryGuardConfig.upper_power_limit >=
+                                            batteryGuardMetaData.upper_power_limit_used,
+                                }"
                                 type="number"
                                 min="0"
-                                max="100"
-                                step="0.1"
-                                postfix="V"
-                                :tooltip="$t('batteryguardadmin.RechargeMaxStopHint')"
+                                max="2000"
+                                step="1"
+                                postfix="W"
+                                :tooltip="$t('batteryguardadmin.RechargePowerLimitHint')"
                                 wide
                             />
                         </template>
 
-                        <template v-else>
-                            <InputElement
-                                :label="$t('batteryguardadmin.RechargeMaxStartThreshold')"
-                                v-model="batteryGuardConfig.max_soc_start_threshold"
-                                type="number"
-                                min="0"
-                                max="100"
-                                step="1"
-                                postfix="%"
-                                :tooltip="$t('batteryguardadmin.RechargeMaxStartHint')"
-                                wide
-                            />
+                        <hr />
 
-                            <InputElement
-                                :label="$t('batteryguardadmin.RechargeMaxStopThreshold')"
-                                v-model="batteryGuardConfig.max_soc_stop_threshold"
-                                type="number"
-                                min="0"
-                                max="100"
-                                step="1"
-                                postfix="%"
-                                :tooltip="$t('batteryguardadmin.RechargeMaxStopHint')"
-                                wide
-                            />
-                        </template>
-
-                        <InputElement
-                            :label="$t('batteryguardadmin.RechargePowerLimit')"
-                            v-model="batteryGuardConfig.upper_power_limit"
-                            type="number"
-                            min="0"
-                            max="2000"
-                            step="1"
-                            postfix="W"
-                            :tooltip="$t('batteryguardadmin.RechargePowerLimitHint')"
-                            wide
-                        />
+                        <h5 class="row fs-6">
+                            <span class="col-sm-4 text-sm-end">
+                                {{ $t('batteryguardadmin.RechargeSection', { number: 4 }) }}
+                                <BIconInfoCircle v-tooltip :title="$t('batteryguardadmin.RechargeStage4Hint')" />
+                            </span>
+                            <span class="col-sm-8">{{ $t('batteryguardadmin.RechargeStage4') }}</span>
+                        </h5>
                     </template>
 
                     <div
@@ -266,12 +410,14 @@ import CardElement from '@/components/CardElement.vue';
 import FormFooter from '@/components/FormFooter.vue';
 import InputElement from '@/components/InputElement.vue';
 import { authHeader, handleResponse } from '@/utils/authentication';
+import { BIconInfoCircle } from 'bootstrap-icons-vue';
 import { defineComponent } from 'vue';
 import type { BatteryGuardConfig, BatteryGuardMetaData } from '@/types/BatteryGuardConfig';
 
 export default defineComponent({
     components: {
         BasePage,
+        BIconInfoCircle,
         BootstrapAlert,
         CardElement,
         FormFooter,
@@ -292,6 +438,12 @@ export default defineComponent({
         this.getMetaData();
     },
     methods: {
+        isStopThresholdAboveStart(startValue: number, stopValue: number): boolean {
+            return typeof startValue === 'number' && typeof stopValue === 'number' && stopValue >= startValue;
+        },
+        isThresholdWarning(value: number, dplValue: number): boolean {
+            return typeof value === 'number' && value <= dplValue;
+        },
         getConfigHints(): { severity: string; subject: string }[] {
             const meta = this.batteryGuardMetaData;
             const hints = [];
@@ -358,8 +510,20 @@ export default defineComponent({
                 });
         },
         checkOptionLimiter(): void {
-            if (this.batteryGuardConfig.recharge_helper_enabled && !this.batteryGuardConfig.use_voltage_thresholds) {
+            if (
+                this.batteryGuardConfig.recharge_helper_enabled &&
+                this.batteryGuardConfig.duration_stage1 > 0 &&
+                !this.batteryGuardConfig.use_voltage_thresholds
+            ) {
                 this.batteryGuardConfig.low_voltage_limiter_enabled = false;
+            }
+        },
+        updateDurationStage1(duration: number): void {
+            const previousDuration = this.batteryGuardConfig.duration_stage1;
+            this.batteryGuardConfig.duration_stage1 = duration;
+
+            if (previousDuration === 0 && duration > 0 && this.batteryGuardConfig.voltage_drop_compensation_enabled) {
+                this.batteryGuardConfig.use_voltage_thresholds = true;
             }
         },
         checkOptionThresholds(): void {
@@ -373,3 +537,10 @@ export default defineComponent({
     },
 });
 </script>
+
+<style scoped>
+.input-warning :deep(input) {
+    background-color: #f8d7da;
+    color: #212529;
+}
+</style>

@@ -57,6 +57,7 @@ export default defineComponent({
     },
     props: {
         modelValue: [String, Number, Boolean, Date],
+        id: String,
         label: String,
         placeholder: String,
         type: String,
@@ -98,10 +99,10 @@ export default defineComponent({
             );
         },
         inputId() {
-            return 'input' + this.uniqueLabel;
+            return this.id || 'input' + this.uniqueLabel;
         },
         descriptionId() {
-            return 'desc' + this.uniqueLabel;
+            return 'desc' + (this.id || this.uniqueLabel);
         },
         isTextarea() {
             return this.type === 'textarea';

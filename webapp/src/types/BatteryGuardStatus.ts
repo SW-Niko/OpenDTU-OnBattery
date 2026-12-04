@@ -17,7 +17,7 @@ export interface Compensation {
     enabled: boolean;
     state: string;
     used_resistance: number;
-    open_circuit_voltage: number;
+    open_circuit_voltage: number | null;
 }
 
 export interface Limits {
@@ -33,11 +33,11 @@ export interface Recharge {
     state: string;
     day: number;
     use_voltage_thresholds: boolean;
-    start_threshold: number;
-    stop_threshold: number;
-    soc_start_threshold: number;
-    soc_stop_threshold: number;
-    power_limit: number;
+    start_threshold: number | null;
+    stop_threshold: number | null;
+    soc_start_threshold: number | null;
+    soc_stop_threshold: number | null;
+    power_limit: number | null;
 }
 
 export interface Limiter {
