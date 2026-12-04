@@ -184,4 +184,24 @@ std::shared_ptr<PackStats> Stats::addPackData(size_t index, String serial) {
     return pack;
 }
 
+void Stats::checkFullyChargedEpoch(void)
+{
+    if (!_last_full_timestamp.has_value() || (_last_full_timestamp.value() == 0)) { return; }
+    if (_checked_last_full_timestamp == _last_full_timestamp) { return; } // fast exit from already processed values
+
+    time_t nowEpoch;
+    if (!Utils::getEpoch(&nowEpoch, 0)) { return; } // we need a valid epoch to proceed
+
+    auto fullEpoch = static_cast<time_t>(_last_full_timestamp.value());
+    if (fullEpoch > nowEpoch) { return; }
+
+    _checked_last_full_timestamp = _last_full_timestamp;
+
+    // update only if we don't have epoch yet or this value is newer
+    if (!_oFullyChargedEpoch.has_value() || (fullEpoch > _oFullyChargedEpoch.value())) {
+        _oFullyChargedEpoch = fullEpoch;
+    }
+
+}
+
 } // namespace Batteries::Zendure
