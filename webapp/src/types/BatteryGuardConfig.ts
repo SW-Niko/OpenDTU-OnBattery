@@ -18,8 +18,10 @@ export interface BatteryGuardConfig {
     upper_power_limit: number;
 }
 
-// meta-data not directly part of the BatteryGuard settings,
-// to control visibility of BatteryGuard settings
+// Read-only data not directly part of the BatteryGuard settings.
 export interface BatteryGuardMetaData {
     battery_enabled: boolean;
+    upper_power_limit_used: number;
+    dpl_soc_start_threshold: number;
+    dpl_soc_stop_threshold: number;
 }

@@ -8,7 +8,12 @@
         <CardElement :text="$t('batteryguardinfo.General')" textVariant="text-bg-primary" add-space table>
             <div class="card-body">
                 <div class="table-responsive">
-                    <table class="table table-striped table-hover">
+                    <table class="table table-striped table-hover surplus-info-table">
+                        <colgroup>
+                            <col />
+                            <col />
+                            <col class="unit-column" />
+                        </colgroup>
                         <tbody>
                             <tr>
                                 <th scope="row">{{ $t('batteryguardinfo.Status') }}</th>
@@ -36,7 +41,12 @@
             >
                 <div class="card-body">
                     <div class="table-responsive">
-                        <table class="table table-striped table-hover">
+                        <table class="table table-striped table-hover surplus-info-table">
+                            <colgroup>
+                                <col />
+                                <col />
+                                <col class="unit-column" />
+                            </colgroup>
                             <tbody>
                                 <tr>
                                     <th scope="row">{{ $t('batteryguardinfo.CompensationEnabled') }}</th>
@@ -72,11 +82,11 @@
                                         <template v-else>
                                             <td class="value">---</td>
                                         </template>
-                                        <td>mOhm</td>
+                                        <td>mΩ</td>
                                     </tr>
                                     <tr>
                                         <th scope="row">{{ $t('batteryguardinfo.CompensationOpenCircuitVoltage') }}</th>
-                                        <template v-if="batteryGuardStatus.compensation.open_circuit_voltage != 0">
+                                        <template v-if="batteryGuardStatus.compensation.open_circuit_voltage !== null">
                                             <td class="value">
                                                 {{
                                                     $n(
@@ -105,7 +115,12 @@
             <CardElement :text="$t('batteryguardinfo.LimiterGeneral')" textVariant="text-bg-primary" add-space table>
                 <div class="card-body">
                     <div class="table-responsive">
-                        <table class="table table-striped table-hover">
+                        <table class="table table-striped table-hover surplus-info-table">
+                            <colgroup>
+                                <col />
+                                <col />
+                                <col class="unit-column" />
+                            </colgroup>
                             <tbody>
                                 <tr>
                                     <th scope="row">{{ $t('batteryguardinfo.LimiterEnabled') }}</th>
@@ -181,7 +196,12 @@
             <CardElement :text="$t('batteryguardinfo.RechargeGeneral')" textVariant="text-bg-primary" add-space table>
                 <div class="card-body">
                     <div class="table-responsive">
-                        <table class="table table-striped table-hover">
+                        <table class="table table-striped table-hover surplus-info-table">
+                            <colgroup>
+                                <col />
+                                <col />
+                                <col class="unit-column" />
+                            </colgroup>
                             <tbody>
                                 <tr>
                                     <th scope="row">{{ $t('batteryguardinfo.RechargeEnabled') }}</th>
@@ -218,7 +238,7 @@
                                     <template v-if="batteryGuardStatus.recharge.use_voltage_thresholds">
                                         <tr>
                                             <th scope="row">{{ $t('batteryguardinfo.RechargeStartThreshold') }}</th>
-                                            <template v-if="batteryGuardStatus.recharge.start_threshold != 0">
+                                            <template v-if="batteryGuardStatus.recharge.start_threshold !== null">
                                                 <td class="value">
                                                     {{
                                                         $n(batteryGuardStatus.recharge.start_threshold, 'decimal', {
@@ -235,7 +255,7 @@
                                         </tr>
                                         <tr>
                                             <th scope="row">{{ $t('batteryguardinfo.RechargeStopThreshold') }}</th>
-                                            <template v-if="batteryGuardStatus.recharge.stop_threshold != 0">
+                                            <template v-if="batteryGuardStatus.recharge.stop_threshold !== null">
                                                 <td class="value">
                                                     {{
                                                         $n(batteryGuardStatus.recharge.stop_threshold, 'decimal', {
@@ -255,7 +275,7 @@
                                     <template v-else>
                                         <tr>
                                             <th scope="row">{{ $t('batteryguardinfo.RechargeStartThreshold') }}</th>
-                                            <template v-if="batteryGuardStatus.recharge.soc_start_threshold != 0">
+                                            <template v-if="batteryGuardStatus.recharge.soc_start_threshold !== null">
                                                 <td class="value">
                                                     {{
                                                         $n(batteryGuardStatus.recharge.soc_start_threshold, 'decimal', {
@@ -272,7 +292,7 @@
                                         </tr>
                                         <tr>
                                             <th scope="row">{{ $t('batteryguardinfo.RechargeStopThreshold') }}</th>
-                                            <template v-if="batteryGuardStatus.recharge.soc_stop_threshold != 0">
+                                            <template v-if="batteryGuardStatus.recharge.soc_stop_threshold !== null">
                                                 <td class="value">
                                                     {{
                                                         $n(batteryGuardStatus.recharge.soc_stop_threshold, 'decimal', {
@@ -291,7 +311,7 @@
 
                                     <tr>
                                         <th scope="row">{{ $t('batteryguardinfo.RechargePowerLimit') }}</th>
-                                        <template v-if="batteryGuardStatus.recharge.power_limit != 0">
+                                        <template v-if="batteryGuardStatus.recharge.power_limit !== null">
                                             <td class="value">
                                                 {{
                                                     $n(batteryGuardStatus.recharge.power_limit, 'decimal', {
@@ -321,7 +341,12 @@
             >
                 <div class="card-body">
                     <div class="table-responsive">
-                        <table class="table table-striped table-hover">
+                        <table class="table table-striped table-hover surplus-info-table">
+                            <colgroup>
+                                <col />
+                                <col />
+                                <col class="unit-column" />
+                            </colgroup>
                             <tbody>
                                 <tr>
                                     <th scope="row">{{ $t('batteryguardinfo.ResistanceCalculated') }}</th>
@@ -334,7 +359,7 @@
                                                 })
                                             }}
                                         </td>
-                                        <td>mOhm</td>
+                                        <td>mΩ</td>
                                     </template>
                                     <template v-else>
                                         <td class="value">
@@ -355,7 +380,7 @@
                                             })
                                         }}
                                     </td>
-                                    <td>mOhm</td>
+                                    <td>mΩ</td>
                                 </tr>
                             </tbody>
                         </table>
@@ -366,7 +391,14 @@
             <CardElement :text="$t('batteryguardinfo.MeasurementData')" textVariant="text-bg-primary" add-space table>
                 <div class="card-body">
                     <div class="table-responsive">
-                        <table class="table table-striped table-hover">
+                        <table class="table table-striped table-hover surplus-info-table">
+                            <colgroup>
+                                <col />
+                                <col />
+                                <col class="unit-column" />
+                                <col />
+                                <col class="unit-column" />
+                            </colgroup>
                             <thead>
                                 <tr>
                                     <th scope="col">{{ $t('batteryguardinfo.Property') }}</th>
@@ -602,3 +634,9 @@ export default defineComponent({
     },
 });
 </script>
+
+<style scoped>
+table.surplus-info-table .unit-column {
+    width: 4rem;
+}
+</style>
