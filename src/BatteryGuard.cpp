@@ -40,6 +40,7 @@
  * 26.09.2025 - 0.5 - improvements "Recharge Helper" and use of shared_mutex to avoid data races
  * 27.10.2025 - 0.6 - "Recharge Helper" supports also SoC values
  * 02.02.2026 - 0.7 - improved logging and error handling, use startup epoch as a fallback for SoC full epoch
+ * 25.11.2026 - 0.8 - add "Recharge Helper" for smart batteries
  */
 
 #include <frozen/map.h>
@@ -61,7 +62,6 @@ static const char* SUBTAG = "Guard";
 // runtime data key
 static constexpr const char* DC_PULSE_RESISTANCE = "dc_pulse_resistance";
 static constexpr const char* DC_PULSE_RESISTANCE_COUNTS = "dc_pulse_resistance_counts";
-static constexpr const char* FALLBACK_SOC_EPOCH = "fallback_soc_epoch";
 
 static constexpr frozen::string missing = "programmer error: missing status text";
 static constexpr const char* TEXT_NODATA = "No data";
@@ -136,15 +136,31 @@ void BatteryGuardClass::updateSettings(UpdateSource const source) {
         _lState = LState::ERROR; // combination of "Stop-Voltage Limiter" and "Recharge Helper" with "SoC thresholds" doesn't make sense
     }
     _lowerPowerLimitOneInverter = 9999;
-    _upperPowerLimitFromConfig = 0;
+    uint16_t upperPowerSmart = 0;
+    uint16_t upperPowerBattery = 0;
+    bool useSmart = false;
+    bool useBattery = false;
     for (size_t i = 0; i < INV_MAX_COUNT; ++i) {
         auto const& invConfig = config.PowerLimiter.Inverters[i];
         if (invConfig.Serial == 0ULL) { break; }
         if (!invConfig.IsGoverned) { continue; }
+
+        if (invConfig.PowerSource == PowerLimiterInverterConfig::InverterPowerSource::SmartBuffer) {
+            upperPowerSmart += invConfig.UpperPowerLimit;
+            useSmart = true;
+        }
         if (invConfig.PowerSource == PowerLimiterInverterConfig::InverterPowerSource::Battery) {
-            _upperPowerLimitFromConfig += invConfig.UpperPowerLimit;
+            upperPowerBattery += invConfig.UpperPowerLimit;
+            useBattery = true;
             if (invConfig.LowerPowerLimit < _lowerPowerLimitOneInverter) { _lowerPowerLimitOneInverter = invConfig.LowerPowerLimit; }
         }
+    }
+    if (useSmart && !useBattery) {
+        _upperPowerLimitFromConfig = upperPowerSmart;
+        _useSmartBufferInverter = true;
+    } else {
+        _upperPowerLimitFromConfig = upperPowerBattery;
+        _useSmartBufferInverter = false;
     }
     if (_lowerPowerLimitOneInverter == 9999) { _lowerPowerLimitOneInverter = 50; }    // default value
     if (_upperPowerLimitFromConfig == 0) { _upperPowerLimitFromConfig = 800; }      // default value
@@ -508,18 +524,16 @@ std::optional<float> BatteryGuardClass::gResistanceUsed(void) const {
 /*
  * Prepare data to be written into the runtime file
  */
-void BatteryGuardClass::serializeRT(JsonObject obj) const {
+void BatteryGuardClass::serializeRT(JsonObject root) const {
     std::shared_lock<std::shared_mutex> lock(_mutex);
 
     // DC-Pulse Resistance
+    JsonObject obj = root[getIdRT()].to<JsonObject>();
     obj[DC_PULSE_RESISTANCE] = _resistanceFromCalcAVG.getAverage();
     auto counts = static_cast<uint16_t>(_resistanceFromCalcAVG.getCounts());
     auto factor = static_cast<uint16_t>(_resistanceFromCalcAVG.getFactor());
     if (counts > factor) { counts = factor; } // limit the counts to the factor
     obj[DC_PULSE_RESISTANCE_COUNTS] = counts;
-
-    // Recharge Helper, SoC fallback time
-    obj[FALLBACK_SOC_EPOCH] = _fallbackSoCEpoch;
 }
 
 
@@ -543,9 +557,6 @@ void BatteryGuardClass::deserializeRT(JsonObject obj) {
             _resistanceFromCalcAVG.addNumber(resistance);
         }
     }
-
-    // Recharge Helper, SoC fallback time
-    _fallbackSoCEpoch = obj[FALLBACK_SOC_EPOCH] | 0L;
 }
 
 
@@ -573,11 +584,11 @@ void BatteryGuardClass::printCompensationReport(void) const {
         } else {
             auto resCalc = (_resistanceFromCalcAVG.getCounts() >= MINIMUM_RESISTANCE_CALC) ?
                 _resistanceFromCalcAVG.getAverage() * 1000.0f : 0.0f;
-            DTU_LOGD("Resistance in use: %0.1fmOhm [Calculated: %0.1fmOhm, Configured: %0.1fmOhm]",
+            DTU_LOGD("Resistance in use: %0.1fmOhm (Calculated: %0.1fmOhm, Configured: %0.1fmOhm)",
                 oResistance.value() * 1000.0f, resCalc, _resistanceFromConfig * 1000.0f);
         }
 
-        DTU_LOGD("Resistance calc.: %0.1fmOhm_avg [Min: %0.1fmOhm, Max: %0.1fmOhm, Amount: %i]",
+        DTU_LOGD("Resistance calc.: %0.1fmOhm_avg (Min: %0.1fmOhm, Max: %0.1fmOhm, Amount: %i)",
             _resistanceFromCalcAVG.getAverage()*1000.0f, _resistanceFromCalcAVG.getMin()*1000.0f,
             _resistanceFromCalcAVG.getMax()*1000.0f, _resistanceFromCalcAVG.getCounts());
 
@@ -724,7 +735,7 @@ uint16_t BatteryGuardClass::calculatePowerLimit(uint16_t const requestedPower, u
     auto backPower = requestedPower;
 
     // recharge helper: check if we have to limit the power
-    if (_useRechargeHelper && _oPowerLimit.has_value()) {
+    if (_useRechargeHelper && _oPowerLimit.has_value() && !_useSmartBufferInverter) {
         backPower = std::min(backPower, _oPowerLimit.value());
     }
 
@@ -991,6 +1002,11 @@ String BatteryGuardClass::gDischargeStopTime(void) const {
  * Returns the currently valid upper power limit.
  * The upper power limit sum from all battery powered inverters or the DPL configured value, whichever is lower.
  */
+uint16_t BatteryGuardClass::getUpperPowerLimitUsed(void) const {
+    std::shared_lock<std::shared_mutex> lock(_mutex);
+    return gUpperPowerLimitUsed();
+}
+
 uint16_t BatteryGuardClass::gUpperPowerLimitUsed(void) const {
     return std::min(_upperPowerLimitFromConfig, Configuration.get().PowerLimiter.TotalUpperPowerLimit);
 }
@@ -1016,7 +1032,7 @@ void BatteryGuardClass::printLimiterReport(void)
         DTU_LOGD("State: %s", gLimiterStateText(_lState).data());
         DTU_LOGD("Limiting active: %s", _limitActive ? "Yes" : "No");
         DTU_LOGD("Inside limiting area: %s", _insideLimitArea ? "Yes" : "No");
-        DTU_LOGD("Actual limit: %iW [%iW-%iW]", _stopLimitPower, _lowerPowerLimitOneInverter, gUpperPowerLimitUsed());
+        DTU_LOGD("Actual limit: %iW (%iW-%iW)", _stopLimitPower, _lowerPowerLimitOneInverter, gUpperPowerLimitUsed());
         DTU_LOGD("Regulation quality: %s", gLimiterQuality());
         DTU_LOGD("Regulation quality counter: %0.2f avg [Max: %0.0f, Amount: %i]", _qualityAVG.getAverage(),
             _qualityAVG.getMax(), _qualityAVG.getCounts());
@@ -1029,7 +1045,7 @@ void BatteryGuardClass::printLimiterReport(void)
 
         auto stopThreshold = gVoltageStopThresholdUsed();
         DTU_LOGD("Target voltage range: %0.3fV - %0.3fV", stopThreshold, stopThreshold + _halfOfTargetRange * 2.0f);
-        DTU_LOGD("Delta to target voltage: %0.0fmV_avg [Min: %0.0fmV, Max: %0.0fmV, Amount: %i]",
+        DTU_LOGD("Delta to target voltage: %0.0fmV_avg (Min: %0.0fmV, Max: %0.0fmV, Amount: %i)",
             _qualityTarget.getAverage() * 1000.0f, _qualityTarget.getMin() * 1000.0f,
             _qualityTarget.getMax() * 1000.0f, _qualityTarget.getCounts());
 
@@ -1072,6 +1088,7 @@ frozen::string const& BatteryGuardClass::gLimiterStateText(BatteryGuardClass::LS
 
 /*
  * The recharge helper supports the battery to calibrate the SoC (100% SoC)
+ * Returns true if the recharge helper has successfully calculated new thresholds or not enabled, false otherwise
  * States:  Explanation of the state machine
  * Off:     We do nothing
  * Error:   We do nothing because we have an error (config error or no SoC time)
@@ -1081,135 +1098,138 @@ frozen::string const& BatteryGuardClass::gLimiterStateText(BatteryGuardClass::LS
  * Stage 2: We reduce the maximum inverter power. Change every day at 12:00
  * Stage 3: We keep the maximum start/stop-thresholds and the minimum inverter power
  */
-void BatteryGuardClass::calculateRechargeHelper(void) {
+bool BatteryGuardClass::calculateRechargeHelper(void) {
 
-    if (!_useRechargeHelper) { return; } // fast exit to avoid locking
+    if (!_useRechargeHelper) { return true; } // fast exit to avoid locking
 
     // read external state without holding the mutex
-    auto fullEpoch = Battery.getStats()->getSoCFullEpoch().value_or(0);
+    auto oPastDays = Battery.getStats()->getDaysSinceFullyCharged();
+
     time_t nowEpoch;
     if (!Utils::getEpoch(&nowEpoch, 5)) { nowEpoch = 0 ; }
 
     std::unique_lock<std::shared_mutex> lock(_mutex);
 
-    if (_hState == HState::OFF) { return; }
+    if (_hState == HState::OFF) { return true; }
 
     // check config errors
     auto const& config = Configuration.get();
 
     _configError = false;
-    if (config.PowerLimiter.IgnoreSoc && !config.BatteryGuard.UseVoltageThresholds) {
-        _configError = true; // invalid configuration, if DPL use voltage (ignores SoC) we also need voltage thresholds
-    } else {
-        if (config.BatteryGuard.UseVoltageThresholds) {
-            _configError = !thresholdsValid(
-                config.PowerLimiter.VoltageStartThreshold,
-                config.PowerLimiter.VoltageStopThreshold,
-                config.BatteryGuard.MaxVoltageStartThreshold,
-                config.BatteryGuard.MaxVoltageStopThreshold);
+    if (config.BatteryGuard.DurationStage1 > 0) {
+
+        // checking is only necessary if stage 1 is used (duration != 0)
+        if (config.PowerLimiter.IgnoreSoc && !config.BatteryGuard.UseVoltageThresholds) {
+            _configError = true; // invalid configuration, if DPL use voltage (ignores SoC) we also need voltage thresholds
         } else {
-            _configError = !thresholdsValid(
-                config.PowerLimiter.BatterySocStartThreshold,
-                config.PowerLimiter.BatterySocStopThreshold,
-                config.BatteryGuard.MaxSoCStartThreshold,
-                config.BatteryGuard.MaxSoCStopThreshold);
+            if (config.BatteryGuard.UseVoltageThresholds) {
+                _configError = !thresholdsValid(
+                    config.PowerLimiter.VoltageStartThreshold,
+                    config.PowerLimiter.VoltageStopThreshold,
+                    config.BatteryGuard.MaxVoltageStartThreshold,
+                    config.BatteryGuard.MaxVoltageStopThreshold);
+            } else {
+                _configError = !thresholdsValid(
+                    config.PowerLimiter.BatterySocStartThreshold,
+                    config.PowerLimiter.BatterySocStopThreshold,
+                    config.BatteryGuard.MaxSoCStartThreshold,
+                    config.BatteryGuard.MaxSoCStopThreshold);
+            }
         }
     }
-    if (config.BatteryGuard.UpperPowerLimit >= gUpperPowerLimitUsed()) { _configError = true; }
+    if (config.BatteryGuard.DurationStage2 > 0) {
 
-    auto oDay = gDaysSinceLastFullyCharged(fullEpoch, nowEpoch);
+        // checking is only necessary if stage 2 is used (duration != 0)
+        if (config.BatteryGuard.UpperPowerLimit >= gUpperPowerLimitUsed()) { _configError = true; }
+    }
 
     // Check if there is a configuration error or local time is invalid or day is not available.
-    if (_configError || (!oDay.has_value()) || (nowEpoch == 0)) {
+    if (_configError || !oPastDays.has_value() || (nowEpoch == 0)) {
         resetRechargeHelper();
+        _dayCounter = 0;
         _hState = HState::ERROR;
-        return;
+        return false;
     }
 
-    // all errors gone. If we reach this line, we can start again
-    if ((_hState == HState::ERROR)) { _hState = HState::START; }
-
-    // if the battery reached 100% SoC, we can reset and start from beginning
-    _dayCounter = oDay.value();
-    if ((_dayCounter == 0) && (_hState == HState::STAGE1 || _hState == HState::STAGE2 || _hState == HState::STAGE3)) {
-        _hState = HState::START;
-    }
-
-    // we are not in a start state or don't get the 12:00 time trigger, we abort
-    if ((_hState != HState::START) && !gRechargeTimeTrigger(nowEpoch)) { return; }
-
-    // special handling for starting up, because we change values not before 12:00 o'clock
+    // change values not before 12:00 o'clock
+    _dayCounter = oPastDays.value();
     uint16_t day = _dayCounter;
-    if ((_hState == HState::START) && (day > 0)) {
+    if (day > 0) {
         struct tm nowTime;
         localtime_r(&nowEpoch, &nowTime);
         if ((nowTime.tm_hour < 12)) { day = day - 1; }
     }
+    resetRechargeHelper();
 
     // Idle: We do not alter any values
     uint16_t startDay = 0;
-    uint16_t stopDay = config.BatteryGuard.DurationIdle;
-    if (day < stopDay) {
-        if (_hState != HState::IDLE) { resetRechargeHelper(); }
-        _hState = HState::IDLE;
-        return;
-    }
+    uint16_t stopDay = startDay + config.BatteryGuard.DurationIdle;
+    _hState = HState::IDLE;
+    if ((day < stopDay) && (stopDay != 0)) { return true; }
 
     // Stage 1: We increase the battery start/stop-thresholds every day
-    // and skip stage 1 if DurationStage1 is 0
-    startDay += config.BatteryGuard.DurationIdle;
-    stopDay += config.BatteryGuard.DurationStage1;
-    if ((day < stopDay) && (config.BatteryGuard.DurationStage1 > 0)) {
+    // and skip stage 1 if duration = 0
+    startDay = stopDay;
+    stopDay = startDay + config.BatteryGuard.DurationStage1;
+    if (config.BatteryGuard.DurationStage1 > 0) {
+        if (day < stopDay) {
 
-        // calculate the battery start/stop thresholds based on the actual day
-        float dayFactor = static_cast<float>(day - startDay + 1) / static_cast<float>(config.BatteryGuard.DurationStage1);
-        if (config.BatteryGuard.UseVoltageThresholds) {
-            auto const& startMin = config.PowerLimiter.VoltageStartThreshold;
-            auto const& startMax = config.BatteryGuard.MaxVoltageStartThreshold;
-            _oVoltageStartThreshold = startMin + (startMax - startMin) * dayFactor;
-            auto const& stopMin = config.PowerLimiter.VoltageStopThreshold;
-            auto const& stopMax = config.BatteryGuard.MaxVoltageStopThreshold;
-            _oVoltageStopThreshold = stopMin + (stopMax - stopMin) * dayFactor;
+            // calculate the battery start/stop thresholds based on the actual day
+            float dayFactor = static_cast<float>(day - startDay) / static_cast<float>(config.BatteryGuard.DurationStage1);
+            if (config.BatteryGuard.UseVoltageThresholds) {
+                auto const& startMin = config.PowerLimiter.VoltageStartThreshold;
+                auto const& startMax = config.BatteryGuard.MaxVoltageStartThreshold;
+                _oVoltageStartThreshold = startMin + (startMax - startMin) * dayFactor;
+                auto const& stopMin = config.PowerLimiter.VoltageStopThreshold;
+                auto const& stopMax = config.BatteryGuard.MaxVoltageStopThreshold;
+                _oVoltageStopThreshold = stopMin + (stopMax - stopMin) * dayFactor;
+            } else {
+                auto const& startMin = config.PowerLimiter.BatterySocStartThreshold;
+                auto const& startMax = config.BatteryGuard.MaxSoCStartThreshold;
+                _oSoCStartThreshold = startMin + (startMax - startMin) * dayFactor;
+                auto const& stopMin = config.PowerLimiter.BatterySocStopThreshold;
+                auto const& stopMax = config.BatteryGuard.MaxSoCStopThreshold;
+                _oSoCStopThreshold = stopMin + (stopMax - stopMin) * dayFactor;
+            }
         } else {
-            auto const& startMin = config.PowerLimiter.BatterySocStartThreshold;
-            auto const& startMax = config.BatteryGuard.MaxSoCStartThreshold;
-            _oSoCStartThreshold = startMin + (startMax - startMin) * dayFactor;
-            auto const& stopMin = config.PowerLimiter.BatterySocStopThreshold;
-            auto const& stopMax = config.BatteryGuard.MaxSoCStopThreshold;
-            _oSoCStopThreshold = stopMin + (stopMax - stopMin) * dayFactor;
+
+            // last day or stage 1 over, we set the maximum thresholds
+            if (config.BatteryGuard.UseVoltageThresholds) {
+                _oVoltageStartThreshold = config.BatteryGuard.MaxVoltageStartThreshold;
+                _oVoltageStopThreshold = config.BatteryGuard.MaxVoltageStopThreshold;
+            } else {
+                _oSoCStartThreshold = config.BatteryGuard.MaxSoCStartThreshold;
+                _oSoCStopThreshold = config.BatteryGuard.MaxSoCStopThreshold;
+            }
         }
         _hState = HState::STAGE1;
-        return;
     }
-
-    // Stage 1 is over, we set the maximum thresholds
-    if (config.BatteryGuard.UseVoltageThresholds) {
-        _oVoltageStartThreshold = config.BatteryGuard.MaxVoltageStartThreshold;
-        _oVoltageStopThreshold = config.BatteryGuard.MaxVoltageStopThreshold;
-    } else {
-        _oSoCStartThreshold = config.BatteryGuard.MaxSoCStartThreshold;
-        _oSoCStopThreshold = config.BatteryGuard.MaxSoCStopThreshold;
-    }
+    if ((day < stopDay) && (stopDay != 0)) { return true; }
 
     // Stage 2: We reduce the upper power inverter limit every day
-    // and skip stage 2 if DurationStage2 is 0
-    startDay += config.BatteryGuard.DurationStage1;
-    stopDay += config.BatteryGuard.DurationStage2;
-    if ((day < stopDay) && (config.BatteryGuard.DurationStage2 > 0)) {
+    // and skip stage 2 if duration = 0
+    startDay = stopDay;
+    stopDay = startDay + config.BatteryGuard.DurationStage2;
+    if (config.BatteryGuard.DurationStage2 > 0) {
+        if (day < stopDay) {
 
-        // calculate the upper power limit based on the actual day
-        float dayFactor = static_cast<float>(day - startDay + 1) / static_cast<float>(config.BatteryGuard.DurationStage2);
-        auto const& powerMin = config.BatteryGuard.UpperPowerLimit;
-        auto maxUpperPowerLimit = gUpperPowerLimitUsed();
-        _oPowerLimit = maxUpperPowerLimit - (maxUpperPowerLimit - powerMin) * dayFactor;
+            // calculate the upper power limit based on the actual day
+            float dayFactor = static_cast<float>(day - startDay) / static_cast<float>(config.BatteryGuard.DurationStage2);
+            auto const& powerMin = config.BatteryGuard.UpperPowerLimit;
+            auto maxDPLLimit = gUpperPowerLimitUsed();
+            _oPowerLimit = maxDPLLimit - (maxDPLLimit - powerMin) * dayFactor;
+        } else {
+
+            // last day or stage 2 over, we use the minimum upper power limit
+            _oPowerLimit = config.BatteryGuard.UpperPowerLimit;
+        }
         _hState = HState::STAGE2;
-        return;
     }
+    if ((day < stopDay)  && (stopDay != 0)) { return true; }
 
     // Stage 3: we use the maximum start/stop-thresholds and the minimum upper power limit until the battery is full
-    _oPowerLimit = config.BatteryGuard.UpperPowerLimit;
     _hState = HState::STAGE3;
-    return;
+    return true;
 }
 
 
@@ -1256,6 +1276,21 @@ std::optional<float> BatteryGuardClass::getSoCStopThreshold(void) const {
     return _oSoCStopThreshold;
 }
 
+/*
+ * Returns the requested or the recharge helper power limit, whichever is lower
+ */
+uint16_t BatteryGuardClass::calculatePowerLimitSmartBuffer(uint16_t const requestedPower) const {
+
+    if (!_useRechargeHelper) { return requestedPower; } // fast exit to avoid locking
+
+    std::shared_lock<std::shared_mutex> lock(_mutex);
+
+    auto backPower = requestedPower;
+    if (_oPowerLimit.has_value() && _useSmartBufferInverter) {
+        backPower = std::min(backPower, _oPowerLimit.value());
+    }
+    return backPower;
+}
 
 /*
  * Returns true if use of excessive solar power is allowed
@@ -1275,38 +1310,6 @@ bool BatteryGuardClass::isUseOfExcessiveSolarPowerAllowed(void) const {
 
 
 /*
- * Returns the days since the battery was fully charged
- * Note: If the local time is not available we return std::nullopt
- *       If the time from the battery stats is not available we use the startup epoch as a fallback
- */
-std::optional<uint16_t> BatteryGuardClass::gDaysSinceLastFullyCharged(time_t epochFull, time_t epochNow) {
-    std::optional<uint16_t> oDay = std::nullopt;
-
-    if (epochNow == 0) { return oDay; }
-
-    if (epochFull != 0) {
-        // the 100% SoC epoch is available, we can reset the fallback epoch
-        _fallbackSoCEpoch = 0;
-    } else {
-        // the 100% SoC epoch is not available, we use the now epoch as a fallback
-        if (0 == _fallbackSoCEpoch) { _fallbackSoCEpoch = epochNow; }
-        epochFull = _fallbackSoCEpoch;
-    }
-
-    // start day counting from midnight
-    tm timeFull;
-    localtime_r(&epochFull, &timeFull);
-    timeFull.tm_hour = timeFull.tm_min = timeFull.tm_sec = 0;
-    epochFull = mktime(&timeFull);
-
-    if (epochNow >= epochFull) { // guard against negative day deltas
-        oDay = difftime(epochNow, epochFull) / (60 * 60 * 24);
-    }
-    return oDay;
-}
-
-
-/*
  * Reset the thresholds and the power limit
  */
 void BatteryGuardClass::resetRechargeHelper(void) {
@@ -1315,26 +1318,6 @@ void BatteryGuardClass::resetRechargeHelper(void) {
     _oVoltageStopThreshold = std::nullopt;
     _oSoCStartThreshold = std::nullopt;
     _oSoCStopThreshold = std::nullopt;
-}
-
-
-/*
- * Time trigger returns true every day at 12:00
- */
-bool BatteryGuardClass::gRechargeTimeTrigger(time_t const nowEpoch) {
-
-    tm nowTime;
-    localtime_r(&nowEpoch, &nowTime);
-
-    if ((nowTime.tm_year != 0) && (nowTime.tm_hour == 12) && (nowTime.tm_min <= 5)) {
-        if (_lastTimeTrigger == false) {
-            _lastTimeTrigger = true;
-            return true;
-        }
-        return false;
-    }
-    _lastTimeTrigger = false;
-    return false;
 }
 
 
@@ -1364,27 +1347,38 @@ void BatteryGuardClass::printRechargeReport(void) const {
     if (_useRechargeHelper) {
         DTU_LOGD("State: %s", gRechargeStateText(_hState).data());
         DTU_LOGD("Configuration error: %s", _configError ? "Yes" : "No");
-        DTU_LOGD("Using 100%% SoC time from: %s", _fallbackSoCEpoch ? "Fallback" : "Battery");
-        DTU_LOGD("Time since the start of the cycle: %i days", _dayCounter);
-        DTU_LOGD("Start day of state 'Increase Thresholds': %i", config.BatteryGuard.DurationIdle);
-        DTU_LOGD("Start day of state 'Decrease Power': %i", config.BatteryGuard.DurationIdle + config.BatteryGuard.DurationStage1);
-        DTU_LOGD("Start day of state 'Keep Limits': %i",
+        DTU_LOGD("Days since the start of the recharge cycle: %id", _dayCounter);
+        if (config.BatteryGuard.DurationStage1 > 0) {
+            DTU_LOGD("Start day of state 'Increase Thresholds': %id", config.BatteryGuard.DurationIdle);
+        }
+        if (config.BatteryGuard.DurationStage2 > 0) {
+            DTU_LOGD("Start day of state 'Decrease Power Limit': %id", config.BatteryGuard.DurationIdle + config.BatteryGuard.DurationStage1);
+        }
+        DTU_LOGD("Start day of state 'Hold Values': %id",
             config.BatteryGuard.DurationIdle + config.BatteryGuard.DurationStage1 + config.BatteryGuard.DurationStage2);
 
-        if (config.BatteryGuard.UseVoltageThresholds) {
-            DTU_LOGD("Voltage Start Threshold: %0.3fV [%0.2fV-%0.2fV]", _oVoltageStartThreshold.value_or(0.0f),
-                config.PowerLimiter.VoltageStartThreshold, config.BatteryGuard.MaxVoltageStartThreshold);
-            DTU_LOGD("Voltage Stop Threshold: %0.3fV [%0.2fV-%0.2fV]", _oVoltageStopThreshold.value_or(0.0f),
-                config.PowerLimiter.VoltageStopThreshold, config.BatteryGuard.MaxVoltageStopThreshold);
-        } else {
-            DTU_LOGD("SoC Start Threshold: %0.2f%% [%i%%-%i%%]", _oSoCStartThreshold.value_or(0.0f),
-                config.PowerLimiter.BatterySocStartThreshold, config.BatteryGuard.MaxSoCStartThreshold);
-            DTU_LOGD("SoC Stop Threshold: %0.2f%% [%i%%-%i%%]", _oSoCStopThreshold.value_or(0.0f),
-                config.PowerLimiter.BatterySocStopThreshold, config.BatteryGuard.MaxSoCStopThreshold);
+        if (config.BatteryGuard.DurationStage1 > 0) {
+            if (config.BatteryGuard.UseVoltageThresholds) {
+                auto start = config.PowerLimiter.VoltageStartThreshold;
+                auto stop = config.PowerLimiter.VoltageStopThreshold;
+                DTU_LOGD("Voltage Start Threshold: %0.3fV (%0.2fV-%0.2fV)", _oVoltageStartThreshold.value_or(start),
+                    start, config.BatteryGuard.MaxVoltageStartThreshold);
+                DTU_LOGD("Voltage Stop Threshold: %0.3fV (%0.2fV-%0.2fV)", _oVoltageStopThreshold.value_or(stop),
+                    stop, config.BatteryGuard.MaxVoltageStopThreshold);
+            } else {
+                auto start = config.PowerLimiter.BatterySocStartThreshold;
+                auto stop = config.PowerLimiter.BatterySocStopThreshold;
+                DTU_LOGD("SoC Start Threshold: %0.2f%% (%i%%-%i%%)", _oSoCStartThreshold.value_or(start),
+                    start, config.BatteryGuard.MaxSoCStartThreshold);
+                DTU_LOGD("SoC Stop Threshold: %0.2f%% (%i%%-%i%%)", _oSoCStopThreshold.value_or(stop),
+                    stop, config.BatteryGuard.MaxSoCStopThreshold);
+            }
         }
 
-        DTU_LOGD("Power Limit: %iW [%iW-%iW]", _oPowerLimit.value_or(0), gUpperPowerLimitUsed(), config.BatteryGuard.UpperPowerLimit);
-        DTU_LOGD("DPL Use Voltage Thresholds Only: %s", config.BatteryGuard.UseVoltageThresholds ? "Yes" : "No");
+        if (config.BatteryGuard.DurationStage2 > 0) {
+            auto limit = gUpperPowerLimitUsed();
+            DTU_LOGD("Power Limit: %iW (%iW-%iW)", _oPowerLimit.value_or(limit), limit, config.BatteryGuard.UpperPowerLimit);
+        }
     }
 }
 
@@ -1428,7 +1422,12 @@ void BatteryGuardClass::serializeInfo(JsonObject const& start) const {
     compensation["enabled"] = _useCurrentCompensation.load();
     compensation["state"] = gOpenVoltageStateText(_oState).data();
     compensation["used_resistance"] = gResistanceUsed().value_or(0.0f) * 1000.0f; // mOhm
-    compensation["open_circuit_voltage"] = gOpenCircuitVoltage().value_or(0.0f); // V
+    auto openCircuitVoltage = gOpenCircuitVoltage();
+    if (openCircuitVoltage.has_value()) {
+        compensation["open_circuit_voltage"] = openCircuitVoltage.value(); // V
+    } else {
+        compensation["open_circuit_voltage"] = nullptr;
+    }
 
     // 'Stop Voltage Limiter' informations
     auto const& limiter = start["limiter"];
@@ -1446,11 +1445,31 @@ void BatteryGuardClass::serializeInfo(JsonObject const& start) const {
     recharge["state"] = gRechargeStateText(_hState).data();
     recharge["day"] = _dayCounter;
     recharge["use_voltage_thresholds"] = useVoltageThresholds;
-    recharge["start_threshold"] = _oVoltageStartThreshold.value_or(0.0f); // V
-    recharge["stop_threshold"] = _oVoltageStopThreshold.value_or(0.0f); // V
-    recharge["soc_start_threshold"] = _oSoCStartThreshold.value_or(0.0f); // %
-    recharge["soc_stop_threshold"] = _oSoCStopThreshold.value_or(0.0f); // %
-    recharge["power_limit"] = _oPowerLimit.value_or(0); // W
+    if (_oVoltageStartThreshold.has_value()) {
+        recharge["start_threshold"] = _oVoltageStartThreshold.value(); // V
+    } else {
+        recharge["start_threshold"] = nullptr;
+    }
+    if (_oVoltageStopThreshold.has_value()) {
+        recharge["stop_threshold"] = _oVoltageStopThreshold.value(); // V
+    } else {
+        recharge["stop_threshold"] = nullptr;
+    }
+    if (_oSoCStartThreshold.has_value()) {
+        recharge["soc_start_threshold"] = _oSoCStartThreshold.value(); // %
+    } else {
+        recharge["soc_start_threshold"] = nullptr;
+    }
+    if (_oSoCStopThreshold.has_value()) {
+        recharge["soc_stop_threshold"] = _oSoCStopThreshold.value(); // %
+    } else {
+        recharge["soc_stop_threshold"] = nullptr;
+    }
+    if (_oPowerLimit.has_value()) {
+        recharge["power_limit"] = _oPowerLimit.value(); // W
+    } else {
+        recharge["power_limit"] = nullptr;
+    }
 
     // Internal resistance (configured and calculated)
     auto const& values = start["values"];
