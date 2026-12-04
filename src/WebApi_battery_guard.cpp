@@ -42,6 +42,9 @@ void WebApiBatteryGuardClass::onMetaData(AsyncWebServerRequest* request)
     auto& root = response->getRoot();
 
     root["battery_enabled"] = config.Battery.Enabled;
+    root["upper_power_limit_used"] = BatteryGuard.getUpperPowerLimitUsed();
+    root["dpl_soc_start_threshold"] = config.PowerLimiter.BatterySocStartThreshold;
+    root["dpl_soc_stop_threshold"] = config.PowerLimiter.BatterySocStopThreshold;
 
     WebApi.sendJsonResponse(request, response, __FUNCTION__, __LINE__);
 }
