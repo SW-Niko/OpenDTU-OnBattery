@@ -80,10 +80,12 @@ void Stats::getLiveViewData(JsonVariant& root) const
         addLiveViewTextValue(root, "fullChargeRequest", *_fullChargeRequest ? "yes" : "no");
     }
 
-    if (BatteryGuard.getCalculatedResistance().has_value()) {
-        addLiveViewValue(root, "resistorCalculated", BatteryGuard.getCalculatedResistance().value() * 1000.0f, "mOhm", 1);
-    } else {
-        addLiveViewValue(root, "resistorConfigured", Configuration.get().BatteryGuard.InternalResistance, "mOhm", 1);
+    if (BatteryGuard.isCurrentCompensationEnabled()) {
+        if (BatteryGuard.getCalculatedResistance().has_value()) {
+            addLiveViewValue(root, "resistorCalculated", BatteryGuard.getCalculatedResistance().value() * 1000.0f, "mOhm", 1);
+        } else {
+            addLiveViewValue(root, "resistorConfigured", Configuration.get().BatteryGuard.InternalResistance, "mOhm", 1);
+        }
     }
 
     if (getNominalCapacity().has_value()) {
