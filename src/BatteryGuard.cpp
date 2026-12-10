@@ -527,6 +527,9 @@ std::optional<float> BatteryGuardClass::gResistanceUsed(void) const {
 void BatteryGuardClass::serializeRT(JsonObject root) const {
     std::shared_lock<std::shared_mutex> lock(_mutex);
 
+    // Skip serialization if battery guard or current compensation is not used
+    if (!_useBatteryGuard || !_useCurrentCompensation) { return; }
+
     // DC-Pulse Resistance
     JsonObject obj = root[getIdRT()].to<JsonObject>();
     obj[DC_PULSE_RESISTANCE] = _resistanceFromCalcAVG.getAverage();
