@@ -298,10 +298,11 @@ Provider::poll_result_t Provider::poll()
 
 bool Provider::isDataValid() const
 {
-    uint32_t age = millis() - getLastUpdate();
+    uint32_t lastUpdate = getLastUpdate(); // get the timestamp only once to avoid race conditions
+    uint32_t age = millis() - lastUpdate;
 
-    // consider data valid if last update was within 3 polling intervals, but at least 5 seconds
-    return getLastUpdate() > 0 && (age < std::max(5000u, 3 * _cfg.PollingIntervalMs));
+    // consider data valid if last update was within 3 polling intervals, but at least 6 seconds
+    return lastUpdate > 0 && (age < std::max(6000u, 3 * _cfg.PollingIntervalMs));
 }
 
 void Provider::setPause(uint32_t duration)
