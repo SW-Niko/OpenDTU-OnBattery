@@ -894,18 +894,6 @@ void InverterATF::printATFReport(void) const {
     }
 
     // show flicker zone details only if verbose logging is enabled
-    float min[_sizeFZ];
-    float max[_sizeFZ];
-    for (auto idx = 0; idx < _sizeFZ; ++idx) {
-        if (_activeFZ && (idx > _upperIdxFZ)) {
-            max[idx] = _minFZ[idx]; // polish the case where max is stored as min
-            min[idx] = 0.0f;
-        } else {
-            min[idx] = _minFZ[idx]; // all other cases, use the original min and max values
-            max[idx] = _maxFZ[idx];
-        }
-    }
-
     DTU_LOGV("");
     DTU_LOGV("Flicker zone details");
     size_t constexpr kFZColumnWidth = 6;
@@ -922,8 +910,14 @@ void InverterATF::printATFReport(void) const {
                 if (index >= _sizeFZ) break;
 
                 if (kind == 0) { snprintf(cBuf, remaining, "%5.1f%%", indexToLimit(index)); } // Limit
-                else if (kind == 1) { snprintf(cBuf, remaining, "%6.1f", max[index]); } // Maximum FZ value
-                else if (kind == 2) { snprintf(cBuf, remaining, "%6.1f", min[index]); } // Minimum FZ value
+                else if (kind == 1) {
+                    auto max = (_activeFZ && (index > _upperIdxFZ)) ? _minFZ[index] : _maxFZ[index];
+                    snprintf(cBuf, remaining, "%6.1f", max);
+                } // Maximum FZ value
+                else if (kind == 2) {
+                    auto min = (_activeFZ && (index > _upperIdxFZ)) ? 0.0f : _minFZ[index];
+                    snprintf(cBuf, remaining, "%6.1f", min);
+                } // Minimum FZ value
 
                 cBuf += kFZColumnWidth;
                 remaining -= kFZColumnWidth;
