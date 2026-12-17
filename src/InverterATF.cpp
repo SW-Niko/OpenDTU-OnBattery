@@ -687,13 +687,15 @@ bool InverterATF::isLimitProtected(float const limit) const {
 /*
  * serialize the ATF data array into the runtime file
  */
-void InverterATF::serializeRT(JsonObject obj) const {
+void InverterATF::serializeRT(JsonObject root) const {
 
     if (!_ready.load()) { return; } // if ATF is not active, we do not store any data
 
     std::shared_lock<std::shared_mutex> slock(_mutex);
     if (_realPower == nullptr) { return; }
 
+    // create the JSON object for this inverter's runtime data
+    JsonObject obj = root[getIdRT()].to<JsonObject>();
     JsonArray data = obj[DATA].to<JsonArray>();
     for (auto idx = 0; idx < _size; ++idx) {
 	    data.add(roundf(_realPower[idx] * 10.0f) / 10.0f); // round to 1 decimal place
