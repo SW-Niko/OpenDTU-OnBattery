@@ -72,7 +72,7 @@ class InverterATF : public InterfaceProviderRT {
         // derived from InterfaceProviderRT
         // these methods use a shared/unique lock respectively
         String getIdRT() const override { return _serialRT; }
-        void serializeRT(JsonObject obj) const override;
+        void serializeRT(JsonObject root) const override;
         void deserializeRT(JsonObject obj) override;
 
     private:
