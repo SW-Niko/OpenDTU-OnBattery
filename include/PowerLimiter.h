@@ -138,6 +138,7 @@ private:
     bool isConsumptionPowerChangeSufficient();
 
     bool initATFAll(void);
+    void handleATFCache(void);
     void updateATFAllData(void);
 };
 
