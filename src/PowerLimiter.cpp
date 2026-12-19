@@ -1291,8 +1291,8 @@ bool PowerLimiterClass::isConsumptionPowerChangeSufficient() {
 
 /*
  * initialization of the instances of all ATF-configured inverters
- * we must use late initialization, because we need the power limiter inverter instance
- * and the maximum inverter power to initialize ATF
+ * initialization requires a power limiter inverter instance and either cached ATF data
+ * or the maximum inverter power
  */
 bool PowerLimiterClass::initATFAll(void) {
 
@@ -1313,9 +1313,9 @@ bool PowerLimiterClass::initATFAll(void) {
             break;
         }
 
-        // get the maximum power of the inverter to initialize the ATF correctly
+        // The cache can initialize ATF even if the inverter's maximum power is not yet known.
         auto maxPower = upInv->getInverterMaxPowerWatts();
-        if ((maxPower == 0) || (!upInv->initATF(maxPower, upInv->getSerial()))) {
+        if (!upInv->initATF(maxPower, upInv->getSerial())) {
             allDone = false;
             continue;
         }

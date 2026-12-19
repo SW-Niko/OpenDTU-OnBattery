@@ -21,7 +21,7 @@
 #include "RuntimeData.h"
 
 namespace InverterATFConstants {
-constexpr uint8_t FZ_SIZE = 21;     // fixed size of the FZ data array, never NEVER change the size!
+constexpr uint8_t FZ_SIZE = 19;     // fixed size of the FZ data array, never NEVER change the size!
 constexpr uint8_t CACHE_SIZE = 4;   // maximum number of inverters supported by the ATF feature
 }
 
@@ -115,11 +115,11 @@ class InverterATF : public InterfaceProviderRT {
         // check if there is an active flicker zone
         bool hasActiveFZ() const;
 
-        // convert an index to the corresponding limit [%] within the flicker zone
-        float indexToLimit(uint8_t const index) const { return _startFZ + static_cast<float>(index) / 10.0f; };
+        // Convert from integer tenths to match the inverter's reported limit.
+        float indexToLimit(uint8_t const index) const { return (_startFZTenths + index) / 10.0f; };
 
         // Round to the nearest 0.1% index to avoid floating-point errors causing truncation to the previous index.
-        uint8_t limitToIndex(float const limit) const { return static_cast<uint8_t>(std::round((limit - _startFZ) * 10.0f)); }
+        uint8_t limitToIndex(float const limit) const { return static_cast<uint8_t>(std::round(limit * 10.0f - _startFZTenths)); }
 
         enum class InitState : uint8_t { OFF, RUNTIME_PENDING, DEFAULT_INIT, RTD_INIT, CACHE_INIT };
 
@@ -151,9 +151,9 @@ class InverterATF : public InterfaceProviderRT {
         float _faultLimit = 0.0f;                       // limit at the time of the last fault [%]
 
         static constexpr uint8_t _sizeFZ = InverterATFConstants::FZ_SIZE;
-        static constexpr float _startFZ = 14.0f;        // start of the observation flicker zone [%]
-        float _minFZ[_sizeFZ] = { 0.0f };               // observation FZ data array, minimum values, 14% - 16%, 0.1% steps, 21 values
-        float _maxFZ[_sizeFZ] = { 0.0f };               // observation FZ data array, maximum values, 14% - 16%, 0.1% steps, 21 values
+        static constexpr uint16_t _startFZTenths = 141; // start of the observation flicker zone in tenths of a percent
+        float _minFZ[_sizeFZ] = { 0.0f };               // observation FZ, minimum values, 14.1% - 15.9%, 0.1% steps, 19 values
+        float _maxFZ[_sizeFZ] = { 0.0f };               // observation FZ, maximum values, 14.1% - 15.9%, 0.1% steps, 19 values
         bool _activeFZ = false;                         // true: flicker zone detected and active
         uint8_t _lowerIdxFZ = 0;                        // lower bound of the flicker zone
         uint8_t _upperIdxFZ = 0;                        // upper bound of the flicker zone

@@ -493,7 +493,7 @@ uint16_t InverterATF::getATFPower(float const limit) const {
 
         if (_realPower == nullptr) { return 0; }
         if (limit <= 0.0f) { return 0; }
-        if (limit >= 100.0f) { return static_cast<uint16_t>(_realPower[_size - 1]); }
+        if (limit >= 100.0f) { return static_cast<uint16_t>(_realPower[_size - 1] + 0.5f); }
 
         // shortcut, check the cache, if the new limit is the same as the last limit
         if (limit == _cache.second) { return _cache.first; }
@@ -555,6 +555,7 @@ float InverterATF::getATFLimit(uint16_t const power) {
         // flicker zone boundaries from time to time
         if ((millis() - _lastAllowedFZMillis) > (2 * 60 * 1000)) {
             _lastAllowedFZMillis = millis();
+        } else {
             fzLimit = (fPower <= mid) ? fzLimit - 0.1f : fzLimit + 0.1f;
         }
         fzLimit = std::clamp(fzLimit, 0.0f, 100.0f);
@@ -605,13 +606,12 @@ float InverterATF::getATFLimit(uint16_t const power) {
 
 /*
  * update the flicker zone (FZ) observation for the given power and limit
- * the FZ is observed between the limits (_startFZ and (_startFZ + (_sizeFZ - 1) * 0.1f))
+ * the FZ is observed between indexToLimit(0) and indexToLimit(_sizeFZ - 1)
  * returns true if the limit is within the protection zone
  */
 bool InverterATF::checkFZ(float const power, float const limit) {
 
-    // we assume that the FZ is between 14% and 16% for all hoymiles inverters
-    if ((limit < _startFZ) || (limit > (_startFZ + (_sizeFZ - 1) * 0.1f))) {
+    if ((limit < indexToLimit(0)) || (limit > indexToLimit(_sizeFZ - 1))) {
         return isLimitProtected(limit);
     }
 
@@ -660,25 +660,22 @@ bool InverterATF::checkFZ(float const power, float const limit) {
     }
 
     // find the lower and the upper bound of the FZ range
-    uint8_t _found = 0;
     _lowerIdxFZ = _upperIdxFZ = 0;
     for (auto i = 0; i < _sizeFZ; ++i) {
         if ((_minFZ[i] != 0.0f) && (_maxFZ[i] != 0.0f)) {
             _lowerIdxFZ = i;
-            ++_found;
             break;
         }
     }
     for (auto i = _sizeFZ - 1; i >= 0; --i) {
         if ((_minFZ[i] != 0.0f) && (_maxFZ[i] != 0.0f)) {
             _upperIdxFZ = i;
-            ++_found;
             break;
         }
     }
 
     // set the active flag if both bounds are valid
-    _activeFZ = (2 == _found);
+    _activeFZ = hasActiveFZ();
 
     return isLimitProtected(limit);
 }
@@ -697,8 +694,9 @@ void InverterATF::resetFZ() {
  * check if there is an active flicker zone
  */
 bool InverterATF::hasActiveFZ() const {
-    return (_minFZ[_lowerIdxFZ] != 0.0f) && (_maxFZ[_lowerIdxFZ] != 0.0f) &&
-        (_minFZ[_upperIdxFZ] != 0.0f) && (_maxFZ[_upperIdxFZ] != 0.0f);
+    return (_minFZ[_lowerIdxFZ] != 0.0f) && (_maxFZ[_lowerIdxFZ] != 0.0f)
+        && (_minFZ[_upperIdxFZ] != 0.0f) && (_maxFZ[_upperIdxFZ] != 0.0f)
+        && (_minFZ[_lowerIdxFZ] < _maxFZ[_upperIdxFZ]);
 }
 
 /*
@@ -819,8 +817,8 @@ void InverterATF::deserializeRT(JsonObject obj) {
     }
 
     if (validFZData) {
-        auto const minLimit = _startFZ;
-        auto const maxLimit = _startFZ + (_sizeFZ - 1) * 0.1f;
+        auto const minLimit = indexToLimit(0);
+        auto const maxLimit = indexToLimit(_sizeFZ - 1);
         for (auto idx = 0; idx < 2; ++idx) {
             float limit = fzData[idx * 3].as<float>();
             float min = fzData[idx * 3 + 1].as<float>();
