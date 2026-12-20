@@ -21,6 +21,7 @@
 
 #include <LogHelper.h>
 #include <algorithm>
+#include <array>
 #include <new>
 #include "Configuration.h"
 #include "InverterATF.h"
@@ -140,7 +141,7 @@ bool InverterATF::initATF(uint16_t const nomPower, uint64_t const serial) {
                 DTU_LOGE("unable to allocate memory for Inverter-ATF");
                 return false;
             }
-            _state = InitState::DEFAULT_INIT;
+            _state = InitState::RUNTIME_PENDING;
         }
     }
 
@@ -153,18 +154,19 @@ bool InverterATF::initATF(uint16_t const nomPower, uint64_t const serial) {
     _avgLimit = _nomInvPower * AVG_LIMIT;
     _minDiffFZ = _nomInvPower * MIN_FZD_P;
 
-    // register this provider to be able to store the ATF data in the runtime file
+    // prepare the provider before registering it with the runtime task.
     snprintf(_serialRT, sizeof(_serialRT), "atf_%s", makeSerialString(serial).c_str());
-    Runtime.registerProvider(this, false);
-    _registered.store(true);
-
     if (!useDataFromCache) {
         resetATF();
         resetFZ();
-        Runtime.requestReadOnNextLoop(getIdRT());
     }
-
     _ready.store(true); // indicates that ATF is active and memory is allocated
+
+    // runtime callbacks acquire _mutex, so registration must happen outside this lock.
+    ulock.unlock();
+    Runtime.registerProvider(this, false);
+    _registered.store(true);
+    if (!useDataFromCache) { Runtime.requestReadOnNextLoop(getIdRT()); }
 
     DTU_LOGD("activation of Inverter-ATF done");
     return true;
@@ -244,14 +246,25 @@ uint16_t InverterATF::moveDataBackFromCache(void) {
 
 
 /*
- * clear the entire temporary cache, delete ATF data
+ * return the serial numbers of the occupied cache entries
  */
-void InverterATF::freeATFCache(void) {
-    std::unique_lock<std::shared_mutex> ulock(_mutex);
+std::array<uint64_t, InverterATFConstants::CACHE_SIZE> InverterATF::getATFCacheSerials() {
+    std::array<uint64_t, InverterATFConstants::CACHE_SIZE> serials{};
+    for (size_t i = 0; i < InverterATFConstants::CACHE_SIZE; ++i) {
+        if (mgCache[i].realPower != nullptr) { serials[i] = mgCache[i].serial; }
+    }
+    return serials;
+}
 
+
+/*
+ * free one cache entry, or all entries if serial is zero
+ */
+void InverterATF::freeATFCache(uint64_t const serial) {
     // iterate through the cache and free the allocated data
     for (size_t i = 0; i < InverterATFConstants::CACHE_SIZE; ++i) {
         if (mgCache[i].realPower == nullptr) { continue; }
+        if ((serial != 0) && (mgCache[i].serial != serial)) { continue; }
 
         ESP_LOGV(TAG, "[%s] unused ATF data removed from temporary cache", makeSerialString(mgCache[i].serial).c_str());
         mgCache[i].realPower.reset();
@@ -327,7 +340,7 @@ void InverterATF::setATFData(float const power, float const limit, uint32_t cons
             } else {
                 newR = (_minFZ[_lowerIdxFZ] + _maxFZ[_upperIdxFZ] ) / 2.0f;
             }
-            _realPower[idxR] = makeAveragePower(newR, _realPower[idxR], true);
+            _realPower[idxR] = clampPowerToIndex(makeAveragePower(newR, _realPower[idxR], true), idxR);
         }
 
         if (limit < indexToLimit(_lowerIdxFZ)) {
@@ -335,7 +348,7 @@ void InverterATF::setATFData(float const power, float const limit, uint32_t cons
         } else {
             newL = (_minFZ[_lowerIdxFZ] + _maxFZ[_upperIdxFZ] ) / 2.0f;
         }
-        _realPower[idxL] = makeAveragePower(newL, _realPower[idxL], true);
+        _realPower[idxL] = clampPowerToIndex(makeAveragePower(newL, _realPower[idxL], true), idxL);
         useFZ = true;
 
     } else {
@@ -355,9 +368,9 @@ void InverterATF::setATFData(float const power, float const limit, uint32_t cons
             }
             newR = powerR * ( 1.0f + diffFactor * (1.0f - (idxR - limit)));
 
-            _realPower[idxR] = makeAveragePower(newR, _realPower[idxR], useAverage);
+            _realPower[idxR] = clampPowerToIndex(makeAveragePower(newR, _realPower[idxR], useAverage), idxR);
         }
-        _realPower[idxL] = makeAveragePower(newL, _realPower[idxL], useAverage);
+        _realPower[idxL] = clampPowerToIndex(makeAveragePower(newL, _realPower[idxL], useAverage), idxL);
 
     }
 
@@ -374,7 +387,7 @@ void InverterATF::setATFData(float const power, float const limit, uint32_t cons
     // check if the right side from the start index is equal or increasing
     for (auto idx = idxStart; idx + 1 < _size; ++idx) {
         if (_realPower[idx + 1] < _realPower[idx]) {
-            _realPower[idx + 1] = _realPower[idx];
+            _realPower[idx + 1] = clampPowerToIndex(_realPower[idx], idx + 1);
         } else {
             if (idx > idxStart + 1) { break; } // we can stop if we are at least 2 indexes away from the start
         }
@@ -383,7 +396,7 @@ void InverterATF::setATFData(float const power, float const limit, uint32_t cons
     // check if the left side from the start index is equal or decreasing
     for (auto idx = idxStart; idx > 0; --idx) {
         if (_realPower[idx - 1] > _realPower[idx]) {
-            _realPower[idx - 1] = _realPower[idx];
+            _realPower[idx - 1] = clampPowerToIndex(_realPower[idx], idx - 1);
         } else {
             if (idx < idxStart - 1) { break; } // we can stop if we are at least 2 indexes away from the start
         }
@@ -392,17 +405,33 @@ void InverterATF::setATFData(float const power, float const limit, uint32_t cons
 
 
 /*
- * check if the given power is within the acceptable range for the given limit.
- * returns true if the power is within the acceptable range, false otherwise.
+ * return the minimum and maximum acceptable power for the given limit.
  */
-bool InverterATF::rangeCheck(float const limit, float const power, bool const logFault) {
-
-    // the values ​​must be within a predefined range compared to the linear value.
+std::pair<float, float> InverterATF::getPowerBounds(float const limit) const {
     auto linearPower = (_nomInvPower / 100.0f) * limit;
     auto minPower = std::min(linearPower - _absDiffPower, linearPower * (1.0f - MAX_LINEAR_DIFF_N));
     minPower = std::clamp(minPower, 0.0f, _maxAcceptablePower);
     auto maxPower = std::max(linearPower + _absDiffPower, linearPower * (1.0f + MAX_LINEAR_DIFF_P));
     maxPower = std::clamp(maxPower, 0.0f, _maxAcceptablePower);
+    return { minPower, maxPower };
+}
+
+
+/*
+ * clamp the given power to the acceptable range for the given index.
+ */
+float InverterATF::clampPowerToIndex(float const power, uint8_t const index) const {
+    auto const [minPower, maxPower] = getPowerBounds(index);
+    return std::clamp(power, minPower, maxPower);
+}
+
+
+/*
+ * check if the given power is within the acceptable range for the given limit.
+ * returns true if the power is within the acceptable range, false otherwise.
+ */
+bool InverterATF::rangeCheck(float const limit, float const power, bool const logFault) {
+    auto const [minPower, maxPower] = getPowerBounds(limit);
 
     if ( (limit < 0.0f) || (limit > 100.0f) || (power < minPower) || (power > maxPower)) {
 
@@ -464,7 +493,7 @@ uint16_t InverterATF::getATFPower(float const limit) const {
 
         if (_realPower == nullptr) { return 0; }
         if (limit <= 0.0f) { return 0; }
-        if (limit >= 100.0f) { return static_cast<uint16_t>(_realPower[_size - 1]); }
+        if (limit >= 100.0f) { return static_cast<uint16_t>(_realPower[_size - 1] + 0.5f); }
 
         // shortcut, check the cache, if the new limit is the same as the last limit
         if (limit == _cache.second) { return _cache.first; }
@@ -516,18 +545,19 @@ float InverterATF::getATFLimit(uint16_t const power) {
     if (fPower >= _realPower[_size - 1]) { return 100.0f; }
 
     // check if the power is within the active flicker zone
+    // todo: consider to check if the inverters lower power limit is also within the flicker zone
     if (_activeFZ && (fPower >= _minFZ[_lowerIdxFZ]) && (fPower <= _maxFZ[_upperIdxFZ])) {
 
         auto mid = (_minFZ[_lowerIdxFZ] + _maxFZ[_upperIdxFZ]) / 2.0f;
         auto fzIndex = (fPower <= mid) ? _lowerIdxFZ : _upperIdxFZ;
         auto fzLimit = indexToLimit(fzIndex);
 
-        // note: to be sure the flicker zone is still correct, we must allow to use the flicker zone from time to time
-        if (_lastNormalCheckFZ <= 10) {
-            fzLimit = (fPower <= mid) ? fzLimit - 0.1f : fzLimit + 0.1f;
-            ++_lastNormalCheckFZ;
+        // to be sure the flicker zone is still correct, we must allow to use the
+        // flicker zone boundaries from time to time
+        if ((millis() - _lastAllowedFZMillis) > (2 * 60 * 1000)) {
+            _lastAllowedFZMillis = millis();
         } else {
-            _lastNormalCheckFZ = 0;
+            fzLimit = (fPower <= mid) ? fzLimit - 0.1f : fzLimit + 0.1f;
         }
         fzLimit = std::clamp(fzLimit, 0.0f, 100.0f);
 
@@ -577,13 +607,12 @@ float InverterATF::getATFLimit(uint16_t const power) {
 
 /*
  * update the flicker zone (FZ) observation for the given power and limit
- * the FZ is observed between the limits (_startFZ and (_startFZ + (_sizeFZ - 1) * 0.1f))
+ * the FZ is observed between indexToLimit(0) and indexToLimit(_sizeFZ - 1)
  * returns true if the limit is within the protection zone
  */
 bool InverterATF::checkFZ(float const power, float const limit) {
 
-    // we assume that the FZ is between 14% and 16% for all hoymiles inverters
-    if ((limit < _startFZ) || (limit > (_startFZ + (_sizeFZ - 1) * 0.1f))) {
+    if ((limit < indexToLimit(0)) || (limit > indexToLimit(_sizeFZ - 1))) {
         return isLimitProtected(limit);
     }
 
@@ -632,28 +661,24 @@ bool InverterATF::checkFZ(float const power, float const limit) {
     }
 
     // find the lower and the upper bound of the FZ range
-    uint8_t _found = 0;
     _lowerIdxFZ = _upperIdxFZ = 0;
     for (auto i = 0; i < _sizeFZ; ++i) {
         if ((_minFZ[i] != 0.0f) && (_maxFZ[i] != 0.0f)) {
             _lowerIdxFZ = i;
-            ++_found;
             break;
         }
     }
     for (auto i = _sizeFZ - 1; i >= 0; --i) {
         if ((_minFZ[i] != 0.0f) && (_maxFZ[i] != 0.0f)) {
             _upperIdxFZ = i;
-            ++_found;
             break;
         }
     }
 
-    // set the active flag if both bounds are valid
-    _activeFZ = (2 == _found);
-
+    _activeFZ = hasActiveFZ();
     return isLimitProtected(limit);
 }
+
 
 /*
  * reset the flicker zone data
@@ -665,22 +690,28 @@ void InverterATF::resetFZ() {
     _activeFZ = false;
 }
 
+
 /*
  * check if there is an active flicker zone
  */
 bool InverterATF::hasActiveFZ() const {
-    return (_minFZ[_lowerIdxFZ] != 0.0f) && (_maxFZ[_lowerIdxFZ] != 0.0f) &&
-        (_minFZ[_upperIdxFZ] != 0.0f) && (_maxFZ[_upperIdxFZ] != 0.0f);
+    return (_minFZ[_lowerIdxFZ] != 0.0f) && (_maxFZ[_lowerIdxFZ] != 0.0f)
+        && (_minFZ[_upperIdxFZ] != 0.0f) && (_maxFZ[_upperIdxFZ] != 0.0f)
+        && (_minFZ[_lowerIdxFZ] < _maxFZ[_upperIdxFZ]);
 }
+
 
 /*
  * check if the given limit is inside the protected zone
  * flicker zone: 14.4% - 14.8% -> protected zone: 14.1% - 14.9%
+ * flicker zone: 14.4% - 15.0% -> protected zone: 14.1% - 15.9%
  * flicker zone: 14.4% - 15.2% -> protected zone: 14.1% - 15.9%
+ * flicker zone: 15.0% - 15.0% -> protected zone: 14.1% - 15.9%
+ * flicker zone: 15.2% - 15.3% -> protected zone: 15.1% - 15.9%
  */
 bool InverterATF::isLimitProtected(float const limit) const {
-    return _activeFZ && (limit > truncf(indexToLimit(_lowerIdxFZ)) &&
-        (limit < truncf(indexToLimit(_upperIdxFZ)) + 1.0f));
+    return _activeFZ && (limit > ceilf(indexToLimit(_lowerIdxFZ)) - 1.0f &&
+        limit < truncf(indexToLimit(_upperIdxFZ)) + 1.0f);
 }
 
 
@@ -692,14 +723,34 @@ void InverterATF::serializeRT(JsonObject root) const {
     if (!_ready.load()) { return; } // if ATF is not active, we do not store any data
 
     std::shared_lock<std::shared_mutex> slock(_mutex);
-    if (_realPower == nullptr) { return; }
+    if (_realPower == nullptr || _state == InitState::RUNTIME_PENDING) { return; }
 
-    // create the JSON object for this inverter's runtime data
+    // Validate the complete rounded table before replacing the saved runtime data.
+    std::array<float, _size> serialized;
+    float previous = 0.0f;
+    for (auto idx = 0; idx < _size; ++idx) {
+        auto const [minPower, maxPower] = getPowerBounds(idx);
+        if (!std::isfinite(_realPower[idx])) {
+            DTU_LOGW("invalid ATF table value at index %u, skipping runtime write", idx);
+            return;
+        }
+        // Round in tenths of a watt, adjusting inward if rounding crosses a bound.
+        float rounded = roundf(std::clamp(_realPower[idx], minPower, maxPower) * 10.0f);
+        if (rounded / 10.0f < minPower) { ++rounded; }
+        if (rounded / 10.0f > maxPower) { --rounded; }
+        float value = rounded / 10.0f;
+        // A narrow range may have no valid tenth; the saved table must also remain monotonic.
+        if (value < minPower || value > maxPower || value < previous) {
+            DTU_LOGW("cannot serialize ATF table within bounds at index %u", idx);
+            return;
+        }
+        serialized[idx] = value;
+        previous = value;
+    }
+
     JsonObject obj = root[getIdRT()].to<JsonObject>();
     JsonArray data = obj[DATA].to<JsonArray>();
-    for (auto idx = 0; idx < _size; ++idx) {
-	    data.add(roundf(_realPower[idx] * 10.0f) / 10.0f); // round to 1 decimal place
-    }
+    for (float value : serialized) { data.add(value); }
 
     // serialize the FZ data
     data = obj[FZ_DATA].to<JsonArray>();
@@ -719,14 +770,14 @@ void InverterATF::deserializeRT(JsonObject obj) {
 
     if (!_ready.load()) { return; } // if ATF is not active, we do not load any data
 
-    // if runtime data is not available, we exit and use the initialization values
-    // This can happen, if the device is started for the first time or if the runtime file is corrupted
-    if (obj.isNull()) { return; }
-
     std::unique_lock<std::shared_mutex> ulock(_mutex);
     if (_realPower == nullptr) { return; }
 
     if ((_state == InitState::RTD_INIT) || (_state == InitState::CACHE_INIT)) { return; } // already initialized
+
+    // a missing entry still completes the restore attempt.
+    if (_state == InitState::RUNTIME_PENDING) { _state = InitState::DEFAULT_INIT; }
+    if (obj.isNull()) { return; }
 
     // if the data from the runtime file does not exist or the size is not identical,
     // then we do not copy any values and keep the initialization values
@@ -771,8 +822,8 @@ void InverterATF::deserializeRT(JsonObject obj) {
     }
 
     if (validFZData) {
-        auto const minLimit = _startFZ;
-        auto const maxLimit = _startFZ + (_sizeFZ - 1) * 0.1f;
+        auto const minLimit = indexToLimit(0);
+        auto const maxLimit = indexToLimit(_sizeFZ - 1);
         for (auto idx = 0; idx < 2; ++idx) {
             float limit = fzData[idx * 3].as<float>();
             float min = fzData[idx * 3 + 1].as<float>();
@@ -813,7 +864,7 @@ void InverterATF::deserializeRT(JsonObject obj) {
 /*
  * convert the serial to String
  */
-String InverterATF::makeSerialString(uint64_t serial) const {
+String InverterATF::makeSerialString(uint64_t serial) {
     char string[32];
     snprintf(string, sizeof(string), "%0x%08x",
     static_cast<uint32_t>((serial >> 32) & 0xFFFFFFFF),
@@ -836,7 +887,8 @@ void InverterATF::printATFReport(void) const {
     DTU_LOGI("------------------------- ATF Report --------------------------");
     DTU_LOGI("Inverter name: %s, Nominal power: %uW", _serialPrefix, _nomInvPower);
     DTU_LOGI("Data source: Initialized by %s values", (_state == InitState::RTD_INIT) ? "runtime" :
-        (_state == InitState::DEFAULT_INIT) ? "default" : "cache");
+        (_state == InitState::CACHE_INIT) ? "cache" :
+        (_state == InitState::RUNTIME_PENDING) ? "default (runtime read pending)" : "default");
     DTU_LOGI("Data safety range faults: %u, Last fault: %uW (Min: %uW, Max: %uW, Limit: %0.1f%%)",
         _faultCounter, _faultPower, _faultPowerMin, _faultPowerMax, _faultLimit);
 

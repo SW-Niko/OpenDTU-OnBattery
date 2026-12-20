@@ -112,6 +112,10 @@ void PowerLimiterClass::reloadConfig()
 
     auto const& config = Configuration.get();
 
+    // handle the ATF cache before the outdated inverters are retired and removed from the system
+    // this allows to preserve the ATF data for inverters, so it can be restored later if needed
+    handleATFCache();
+
     if (!config.PowerLimiter.Enabled || Mode::Disabled == _mode) {
         _retirees.insert(
             _retirees.end(),
@@ -138,10 +142,6 @@ void PowerLimiterClass::reloadConfig()
 
         if (!stillGoverned) {
             _retirees.push_back(std::move(*iter));
-        } else {
-            // if the inverter uses ATF, move the data to the temporary cache before removing the inverter instance
-            // the cached ATF data will be reused later if needed
-            if ((*iter)->isATFActive()) { (*iter)->moveATFDataToCache(); }
         }
 
         iter = _inverters.erase(iter);
@@ -161,7 +161,7 @@ void PowerLimiterClass::reloadConfig()
     calcNextInverterRestart();
 
     _devicesReadyAfterStartup = false;
-    _initATFDone = initATFAll(); // check if ATF must be initialized
+    _initATFDone = initATFAll(); // check if ATF can be initialized from the cache
     _reloadConfigFlag = false;
 }
 
@@ -1299,46 +1299,81 @@ bool PowerLimiterClass::isConsumptionPowerChangeSufficient() {
 }
 
 /*
- * Initialize the instances of all ATF configured inverters
- * We use late initialization, because we need the power limiter inverter instance
- * and the maximum inverter power to initialize the ATF correctly.
+ * initialization of the instances of all ATF-configured inverters
+ * initialization requires a power limiter inverter instance and either cached ATF data
+ * or the maximum inverter power
  */
 bool PowerLimiterClass::initATFAll(void) {
-    bool allDone = true;
-    uint16_t counter = 0;
-    for (auto const& upInv : _inverters) {
-        if (!upInv->isBatteryPowered()) { continue; }                   // ATF only for battery-powered inverters
-        if (counter >= upInv->getATFMaxSupportedInverter()) { break; }  // limit to the maximum supported inverters
 
-        // skip if ATF is already initialized and active
-        if (upInv->isATFActive()) {
-            ++counter;
+    // count the number of currently active ATF inverters
+    uint16_t activeCount = 0;
+    for (auto const& upInv : _inverters) {
+        if (upInv->isATFActive()) { ++activeCount; }
+    }
+
+    bool allDone = true;
+    for (auto const& upInv : _inverters) {
+        if (!upInv->isBatteryPowered() || !upInv->isATFEnabled() || upInv->isATFActive()) { continue; }
+
+        // check if we have reached the maximum number of active ATF inverters
+        if (activeCount >= upInv->getATFMaxSupportedInverter()) {
+            DTU_LOGW("Maximum of %u active ATF inverters reached, skipping additional ATF inverters",
+                static_cast<unsigned>(upInv->getATFMaxSupportedInverter()));
+            break;
+        }
+
+        // The cache can initialize ATF even if the inverter's maximum power is not yet known.
+        auto maxPower = upInv->getInverterMaxPowerWatts();
+        if (!upInv->initATF(maxPower, upInv->getSerial())) {
+            allDone = false;
             continue;
         }
-
-        // init ATF if it is enabled and not already active
-        if (upInv->isATFEnabled() && !upInv->isATFActive()) {
-
-            auto maxPower = upInv->getInverterMaxPowerWatts();
-            if ((maxPower == 0) || (!upInv->initATF(maxPower, upInv->getSerial()))){
-                allDone = false;
-                continue;
-            }
-            ++counter;
-        }
+        ++activeCount;
     }
 
     if (allDone) {
         // all inverters have been processed, now we can free any unused ATF cache if necessary
         auto iter = _inverters.begin();
-        if (iter != _inverters.end()) { (*iter)->freeATFCache(); }
+        if (iter != _inverters.end()) { (*iter)->freeATFCache(0); }
     }
     return allDone;
 }
 
 /*
- * Update the ATF data of all ATF configured inverters
- * This function should be called periodically to keep the ATF data up-to-date
+ * handle the ATF cache for all inverters
+ */
+void PowerLimiterClass::handleATFCache(void) {
+    auto const& config = Configuration.get();
+
+    auto canUseATF = [&config](uint64_t serial) -> bool {
+        for (size_t i = 0; i < INV_MAX_COUNT; ++i) {
+            auto const& inv = config.PowerLimiter.Inverters[i];
+            if (inv.Serial == 0ULL) { break; }
+            if (inv.Serial == serial) {
+                return inv.IsGoverned
+                        && inv.PowerSource == PowerLimiterInverterConfig::InverterPowerSource::Battery
+                        && inv.UseATF;
+            }
+        }
+        return false;
+    };
+
+    // remove obsolete cache entries even when their inverters no longer have an instance
+    // this can happen after disabling the DPL feature or removing inverters from the configuration
+    for (auto serial : InverterATF::getATFCacheSerials()) {
+        if (serial != 0 && !canUseATF(serial)) { InverterATF::freeATFCache(serial); }
+    }
+
+    // move the ATF data to the temporary cache for inverters that are still used and active
+    // the temporary cache will be used later if the inverter is re-initialized
+    for (auto const& upInv : _inverters) {
+        if (canUseATF(upInv->getSerial()) && upInv->isATFActive()) { upInv->moveATFDataToCache(); }
+    }
+}
+
+/*
+ * update the ATF data of all ATF configured inverters
+ * this function should be called periodically to keep the ATF data up-to-date
  */
 void PowerLimiterClass::updateATFAllData(void) {
 
@@ -1360,8 +1395,8 @@ void PowerLimiterClass::updateATFAllData(void) {
 }
 
 /*
- * Get the ATF power for for a specific inverter
- * Used to show the ATF calculated power at the web-UI
+ * get the ATF power for a specific inverter
+ * used to show the ATF calculated power at the web-UI
  */
 std::optional<uint16_t> PowerLimiterClass::getATFInverterPower(uint64_t inverterSerial, float limit) const {
 

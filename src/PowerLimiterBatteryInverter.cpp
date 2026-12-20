@@ -20,20 +20,26 @@ uint16_t PowerLimiterBatteryInverter::getMaxIncreaseWatts() const
 {
     if (!isEligible()) { return 0; }
 
+    auto maxPower = getConfiguredMaxPowerWatts();
+    if (isATFActive()) {
+        maxPower = std::min(maxPower, getATFPower(100.0f));
+    }
+
     if (!isProducing()) {
-        return getConfiguredMaxPowerWatts();
+        return maxPower;
     }
 
     // this should not happen for battery-powered inverters, but we want to
     // be robust in case something else set a limit on the inverter (or in
-    // case we did something wrong...).
-    if (getCurrentLimitWatts() >= getConfiguredMaxPowerWatts()) { return 0; }
+    // case we did something wrong...)
+    auto currentLimit = getCurrentLimitWatts();
+    if (currentLimit >= maxPower) { return 0; }
 
-    // we must not substract the current AC output here, but the current
+    // we must not subtract the current AC output here, but the current
     // limit value, so we avoid trying to produce even more even if the
     // inverter is already at the maximum limit value (the actual AC
     // output may be less than the inverter's current power limit).
-    return getConfiguredMaxPowerWatts() - getCurrentLimitWatts();
+    return maxPower - currentLimit;
 }
 
 uint16_t PowerLimiterBatteryInverter::applyReduction(uint16_t reduction, bool allowStandby)
