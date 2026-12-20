@@ -20,20 +20,28 @@ uint16_t PowerLimiterBatteryInverter::getMaxIncreaseWatts() const
 {
     if (!isEligible()) { return 0; }
 
-    if (!isProducing()) {
-        return getConfiguredMaxPowerWatts();
+    auto maxPower = getConfiguredMaxPowerWatts();
+    if (isATFActive()) {
+        maxPower = std::min(maxPower, getATFPower(100.0f));
     }
+
+    if (!isProducing()) {
+        return maxPower;
+    }
+
+    if (isATFActive() && _spInverter->SystemConfigPara()->getLimitPercent() >= 100.0f) { return 0; }
 
     // this should not happen for battery-powered inverters, but we want to
     // be robust in case something else set a limit on the inverter (or in
-    // case we did something wrong...).
-    if (getCurrentLimitWatts() >= getConfiguredMaxPowerWatts()) { return 0; }
+    // case we did something wrong...)
+    auto currentLimit = getCurrentLimitWatts();
+    if (currentLimit >= maxPower) { return 0; }
 
-    // we must not substract the current AC output here, but the current
+    // we must not subtract the current AC output here, but the current
     // limit value, so we avoid trying to produce even more even if the
     // inverter is already at the maximum limit value (the actual AC
     // output may be less than the inverter's current power limit).
-    return getConfiguredMaxPowerWatts() - getCurrentLimitWatts();
+    return maxPower - currentLimit;
 }
 
 uint16_t PowerLimiterBatteryInverter::applyReduction(uint16_t reduction, bool allowStandby)
@@ -71,8 +79,11 @@ uint16_t PowerLimiterBatteryInverter::applyIncrease(uint16_t increase)
 
     if (increase == 0) { return 0; }
 
+    auto actualIncrease = std::min(increase, getMaxIncreaseWatts());
+    if (actualIncrease == 0) { return 0; }
+
     // do not wake inverter up if it would produce too much power
-    if (!isProducing() && _config.LowerPowerLimit > increase) { return 0; }
+    if (!isProducing() && _config.LowerPowerLimit > actualIncrease) { return 0; }
 
     auto baseline = getCurrentLimitWatts();
 
@@ -80,7 +91,6 @@ uint16_t PowerLimiterBatteryInverter::applyIncrease(uint16_t increase)
     // the baseline is 0 in case we are about to wake it up from standby.
     if (!isProducing()) { baseline = 0; }
 
-    auto actualIncrease = std::min(increase, getMaxIncreaseWatts());
     setAcOutput(baseline + actualIncrease);
     return actualIncrease;
 }

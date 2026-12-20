@@ -106,7 +106,15 @@ void PowerLimiterClass::announceStatus(PowerLimiterClass::Status status)
 
 void PowerLimiterClass::reloadConfig()
 {
+    // lock the inverters deque to safely access the inverters
+    // because the web-UI may access the inverters deque, we use a mutex to protect it
+    std::lock_guard<std::mutex> lock(_dplMutex);
+
     auto const& config = Configuration.get();
+
+    // handle the ATF cache before the outdated inverters are retired and removed from the system
+    // this allows to preserve the ATF data for inverters, so it can be restored later if needed
+    handleATFCache();
 
     if (!config.PowerLimiter.Enabled || Mode::Disabled == _mode) {
         _retirees.insert(
@@ -153,6 +161,7 @@ void PowerLimiterClass::reloadConfig()
     calcNextInverterRestart();
 
     _devicesReadyAfterStartup = false;
+    _initATFDone = initATFAll(); // check if ATF can be initialized from the cache
     _reloadConfigFlag = false;
 }
 
@@ -212,6 +221,9 @@ void PowerLimiterClass::loop()
 
         latestInverterStats = std::max(*oStatsMillis, latestInverterStats);
     }
+
+    // we do this here because we need inverter max power info to initialize the ATF data
+    if (!_initATFDone) { _initATFDone = initATFAll(); }
 
     // note that we can only perform unconditional full solar-passthrough or any
     // calculation at all after surviving the loop above, which ensures that we
@@ -435,6 +447,8 @@ void PowerLimiterClass::loop()
             config.PowerLimiter.TotalUpperPowerLimit,
             config.PowerLimiter.ConductionLosses);
     }
+
+    updateATFAllData();
 
     uint16_t inverterTotalPower = calcTargetOutput();
 
@@ -1083,6 +1097,26 @@ bool PowerLimiterClass::isGovernedBatteryPoweredInverterProducing() const
     return false;
 }
 
+float PowerLimiterClass::getPrioritySoCStartThreshold(void) const
+{
+    return BatteryGuard.getSoCStartThreshold().value_or(Configuration.get().PowerLimiter.BatterySocStartThreshold);
+}
+
+float PowerLimiterClass::getPrioritySoCStopThreshold(void) const
+{
+    return BatteryGuard.getSoCStopThreshold().value_or(Configuration.get().PowerLimiter.BatterySocStopThreshold);
+}
+
+float PowerLimiterClass::getPriorityVoltageStartThreshold(void) const
+{
+    return BatteryGuard.getVoltageStartThreshold().value_or(Configuration.get().PowerLimiter.VoltageStartThreshold);
+}
+
+float PowerLimiterClass::getPriorityVoltageStopThreshold(void) const
+{
+    return BatteryGuard.getVoltageStopThreshold().value_or(Configuration.get().PowerLimiter.VoltageStopThreshold);
+}
+
 bool PowerLimiterClass::areDevicesReadyAfterStartup() {
     auto ready = true;
 
@@ -1178,26 +1212,6 @@ void PowerLimiterClass::deserializeRT(JsonObject obj)
             _fromStart, _oneStopPerNightDone);
 }
 
-float PowerLimiterClass::getPrioritySoCStartThreshold(void) const
-{
-    return BatteryGuard.getSoCStartThreshold().value_or(Configuration.get().PowerLimiter.BatterySocStartThreshold);
-}
-
-float PowerLimiterClass::getPrioritySoCStopThreshold(void) const
-{
-    return BatteryGuard.getSoCStopThreshold().value_or(Configuration.get().PowerLimiter.BatterySocStopThreshold);
-}
-
-float PowerLimiterClass::getPriorityVoltageStartThreshold(void) const
-{
-    return BatteryGuard.getVoltageStartThreshold().value_or(Configuration.get().PowerLimiter.VoltageStartThreshold);
-}
-
-float PowerLimiterClass::getPriorityVoltageStopThreshold(void) const
-{
-    return BatteryGuard.getVoltageStopThreshold().value_or(Configuration.get().PowerLimiter.VoltageStopThreshold);
-}
-
 /*
  * returns true if the consumption power has changed more as the double hysteresis since the last check
  * Note: we do not handle all cases. For example if all inverters are in standby and will be switched on!
@@ -1273,4 +1287,120 @@ bool PowerLimiterClass::isConsumptionPowerChangeSufficient() {
     _lastPowerMeterUpdate = newPowerMeterUpdate;
     _lastConsumptionPower = newConsumptionPower;
     return result;
+}
+
+/*
+ * initialization of the instances of all ATF-configured inverters
+ * initialization requires a power limiter inverter instance and either cached ATF data
+ * or the maximum inverter power
+ */
+bool PowerLimiterClass::initATFAll(void) {
+
+    // count the number of currently active ATF inverters
+    uint16_t activeCount = 0;
+    for (auto const& upInv : _inverters) {
+        if (upInv->isATFActive()) { ++activeCount; }
+    }
+
+    bool allDone = true;
+    for (auto const& upInv : _inverters) {
+        if (!upInv->isBatteryPowered() || !upInv->isATFEnabled() || upInv->isATFActive()) { continue; }
+
+        // check if we have reached the maximum number of active ATF inverters
+        if (activeCount >= upInv->getATFMaxSupportedInverter()) {
+            DTU_LOGW("Maximum of %u active ATF inverters reached, skipping additional ATF inverters",
+                static_cast<unsigned>(upInv->getATFMaxSupportedInverter()));
+            break;
+        }
+
+        // The cache can initialize ATF even if the inverter's maximum power is not yet known.
+        auto maxPower = upInv->getInverterMaxPowerWatts();
+        if (!upInv->initATF(maxPower, upInv->getSerial())) {
+            allDone = false;
+            continue;
+        }
+        ++activeCount;
+    }
+
+    if (allDone) {
+        // all inverters have been processed, now we can free any unused ATF cache if necessary
+        auto iter = _inverters.begin();
+        if (iter != _inverters.end()) { (*iter)->freeATFCache(0); }
+    }
+    return allDone;
+}
+
+/*
+ * handle the ATF cache for all inverters
+ */
+void PowerLimiterClass::handleATFCache(void) {
+    auto const& config = Configuration.get();
+
+    auto canUseATF = [&config](uint64_t serial) -> bool {
+        for (size_t i = 0; i < INV_MAX_COUNT; ++i) {
+            auto const& inv = config.PowerLimiter.Inverters[i];
+            if (inv.Serial == 0ULL) { break; }
+            if (inv.Serial == serial) {
+                return inv.IsGoverned
+                        && inv.PowerSource == PowerLimiterInverterConfig::InverterPowerSource::Battery
+                        && inv.UseATF;
+            }
+        }
+        return false;
+    };
+
+    // remove obsolete cache entries even when their inverters no longer have an instance
+    // this can happen after disabling the DPL feature or removing inverters from the configuration
+    for (auto serial : InverterATF::getATFCacheSerials()) {
+        if (serial != 0 && !canUseATF(serial)) { InverterATF::freeATFCache(serial); }
+    }
+
+    // move the ATF data to the temporary cache for inverters that are still used and active
+    // the temporary cache will be used later if the inverter is re-initialized
+    for (auto const& upInv : _inverters) {
+        if (canUseATF(upInv->getSerial()) && upInv->isATFActive()) { upInv->moveATFDataToCache(); }
+    }
+}
+
+/*
+ * Update the ATF data of all ATF configured inverters
+ * This function should be called periodically to keep the ATF data up-to-date
+ */
+void PowerLimiterClass::updateATFAllData(void) {
+
+    // check if it is time to print the ATF report
+    bool doReport = false;
+    if (millis() - _lastATFReport > 60 * 1000) {
+        doReport = true;
+        _lastATFReport = millis();
+    }
+
+    // update the ATF data with the current power and limit
+    for (auto& upInv : _inverters) {
+        if (upInv->isATFActive() && upInv->isEligible() && upInv->isReachable()
+                && upInv->isProducing() && !upInv->hasPendingCommands()) {
+            upInv->updateATFData();
+        }
+        if (doReport) { upInv->printATFReport(); }
+    }
+}
+
+/*
+ * Get the ATF power for for a specific inverter
+ * Used to show the ATF calculated power at the web-UI
+ */
+std::optional<uint16_t> PowerLimiterClass::getATFInverterPower(uint64_t inverterSerial, float limit) const {
+
+    // lock the inverters deque to safely access the inverters
+    // because the web-UI may access the inverters deque, we use a mutex to protect it
+    std::lock_guard<std::mutex> lock(_dplMutex);
+
+    for (auto& upInv : _inverters) {
+        if (!upInv->isATFActive()) { continue; }
+        if (upInv->getSerial() != inverterSerial) { continue; }
+
+        // found matching inverter, get power for the given limit
+        return upInv->getATFPower(limit);
+    }
+    return std::nullopt;
 }
