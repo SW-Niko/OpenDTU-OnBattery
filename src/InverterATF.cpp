@@ -545,6 +545,7 @@ float InverterATF::getATFLimit(uint16_t const power) {
     if (fPower >= _realPower[_size - 1]) { return 100.0f; }
 
     // check if the power is within the active flicker zone
+    // todo: consider to check if the inverters lower power limit is also within the flicker zone
     if (_activeFZ && (fPower >= _minFZ[_lowerIdxFZ]) && (fPower <= _maxFZ[_upperIdxFZ])) {
 
         auto mid = (_minFZ[_lowerIdxFZ] + _maxFZ[_upperIdxFZ]) / 2.0f;
@@ -680,6 +681,7 @@ bool InverterATF::checkFZ(float const power, float const limit) {
     return isLimitProtected(limit);
 }
 
+
 /*
  * reset the flicker zone data
  */
@@ -690,6 +692,7 @@ void InverterATF::resetFZ() {
     _activeFZ = false;
 }
 
+
 /*
  * check if there is an active flicker zone
  */
@@ -699,14 +702,18 @@ bool InverterATF::hasActiveFZ() const {
         && (_minFZ[_lowerIdxFZ] < _maxFZ[_upperIdxFZ]);
 }
 
+
 /*
  * check if the given limit is inside the protected zone
  * flicker zone: 14.4% - 14.8% -> protected zone: 14.1% - 14.9%
+ * flicker zone: 14.4% - 15.0% -> protected zone: 14.1% - 15.9%
  * flicker zone: 14.4% - 15.2% -> protected zone: 14.1% - 15.9%
+ * flicker zone: 15.0% - 15.0% -> protected zone: 14.1% - 15.9%
+ * flicker zone: 15.2% - 15.3% -> protected zone: 15.1% - 15.9%
  */
 bool InverterATF::isLimitProtected(float const limit) const {
-    return _activeFZ && (limit > truncf(indexToLimit(_lowerIdxFZ)) &&
-        (limit < truncf(indexToLimit(_upperIdxFZ)) + 1.0f));
+    return _activeFZ && (limit > ceilf(indexToLimit(_lowerIdxFZ)) - 1.0f &&
+        limit < truncf(indexToLimit(_upperIdxFZ)) + 1.0f);
 }
 
 
