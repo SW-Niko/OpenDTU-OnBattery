@@ -1324,7 +1324,7 @@ bool PowerLimiterClass::initATFAll(void) {
 
         // The cache can initialize ATF even if the inverter's maximum power is not yet known.
         auto maxPower = upInv->getInverterMaxPowerWatts();
-        if (!upInv->initATF(maxPower, upInv->getSerial())) {
+        if (!upInv->initATF(maxPower)) {
             allDone = false;
             continue;
         }

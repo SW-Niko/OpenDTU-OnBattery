@@ -16,7 +16,7 @@
  * 01.06.2026 - 0.6 - Improved handling of the 'Runtime Data'
  * 01.10.2026 - 0.7 - Use cache for ATF data arrays to allow safe transfer between instances, allow 4 inverters
  * 25.10.2026 - 0.8 - Added detection of the flicker zone
- * 14.12.2026 - 1.0 - Polish and finalize the ATF implementation
+ * 22.12.2026 - 1.0 - Polish and finalize the ATF implementation
  */
 
 #include <LogHelper.h>
@@ -88,11 +88,13 @@ InverterATF::~InverterATF() {
  * activate ATF data array with linear values or request it from the runtime file
  * or move it back from the cache
  */
-bool InverterATF::initATF(uint16_t const nomPower, uint64_t const serial) {
+bool InverterATF::initATF(uint16_t const nomPower) {
 
     std::unique_lock<std::shared_mutex> ulock(_mutex);
 
     if (_realPower != nullptr) { return true; } // already initialized
+
+    auto const serial = getSerial();
 
     // check if the inverter is listed in the configuration and get its name
     auto isNameAvailable = false;
@@ -125,7 +127,6 @@ bool InverterATF::initATF(uint16_t const nomPower, uint64_t const serial) {
         }
     }
 
-    _serial = serial;
     uint16_t useThisNomPower = 0;
     if (useDataFromCache) {
         useThisNomPower = moveDataBackFromCache();
@@ -192,7 +193,7 @@ bool InverterATF::moveATFDataToCache(void) {
 
             // move the ATF data to the cache
             mgCache[i].realPower = std::move(_realPower);
-            mgCache[i].serial = _serial;
+            mgCache[i].serial = getSerial();
             mgCache[i].nomPower = _nomInvPower;
             mgCache[i].lowerIdxFZ = _lowerIdxFZ;
             mgCache[i].upperIdxFZ = _upperIdxFZ;
@@ -225,7 +226,7 @@ uint16_t InverterATF::moveDataBackFromCache(void) {
 
     for (size_t i = 0; i < InverterATFConstants::CACHE_SIZE; ++i) {
 
-        if ((mgCache[i].realPower != nullptr) && (mgCache[i].serial == _serial)) {
+        if ((mgCache[i].realPower != nullptr) && (mgCache[i].serial == getSerial())) {
             _realPower = std::move(mgCache[i].realPower);
             auto power = mgCache[i].nomPower; // store the nominal power from the cache before clearing it
             _lowerIdxFZ = mgCache[i].lowerIdxFZ;
@@ -315,7 +316,6 @@ void InverterATF::setATFData(float const power, float const limit, uint32_t cons
     _cachedLimit[0] = limit;
     _cachedPower[1] = _cachedPower[0];
     _cachedPower[0] = power;
-    _cache = { 0, 0.0f } ; // reset the getATFPower() cache to force recalculation
 
     auto idxL = static_cast<uint8_t>(limit); // remove decimal part
     auto idxR = idxL;
@@ -481,31 +481,16 @@ float InverterATF::makeAveragePower(float newValue, float const oldValue, bool c
 /*
  * get the power [W] of the given limit [%]
  * if the limit is between two values, then we do a linear interpolation
- * Note: We cache the last limit and power value to speed up repeated calls with the same limit
  * no need to consider the flicker zone here, because the DPL handles power
  */
 uint16_t InverterATF::getATFPower(float const limit) const {
 
     if (!_ready.load()) { return 0; }
 
-    {
-        std::shared_lock<std::shared_mutex> slock(_mutex);
-
-        if (_realPower == nullptr) { return 0; }
-        if (limit <= 0.0f) { return 0; }
-        if (limit >= 100.0f) { return static_cast<uint16_t>(_realPower[_size - 1] + 0.5f); }
-
-        // shortcut, check the cache, if the new limit is the same as the last limit
-        if (limit == _cache.second) { return _cache.first; }
-
-    } // end of shared lock
-
-    // cache miss -> unique lock to compute and update cache
-    std::unique_lock<std::shared_mutex> ulock(_mutex);
+    std::shared_lock<std::shared_mutex> slock(_mutex);
     if (_realPower == nullptr) { return 0; }
-
-    // re-check under exclusive lock
-    if (limit == _cache.second) { return _cache.first; }
+    if (limit <= 0.0f) { return 0; }
+    if (limit >= 100.0f) { return static_cast<uint16_t>(_realPower[_size - 1] + 0.5f); }
 
     // limit is between 0 and 100, so we can safely convert to uint8_t
     // idx is between 0 and 99, so idx+1 is between 1 and 100, safe to access the array without further range checks
@@ -517,20 +502,16 @@ uint16_t InverterATF::getATFPower(float const limit) const {
         float m = (_realPower[idx + 1] - _realPower[idx]);   // 1% step
         power = _realPower[idx] + m * (limit - static_cast<float>(idx));
     }
-    _cache.first = static_cast<uint16_t>(power + 0.5f); // round to nearest integer
-    _cache.second = limit;                              // store the new limit in the cache
+    auto result = static_cast<uint16_t>(power + 0.5f); // round to nearest integer
+    DTU_LOGD("given limit: %0.1f%%, calculated power: %uW", limit, result);
 
-    DTU_LOGD("given limit: %0.1f%%, calculated power: %uW", _cache.second, _cache.first);
-
-    return _cache.first;
+    return result;
 }
 
 
 /*
  * get the limit [%] of the given power [W]
  * if the limit is between two index values, then we do a linear interpolation
- * Note: We do not cache the result here, because the function is called on the end of the power limiter loop
- * and the next step will be an ATF data update anyway.
  */
 float InverterATF::getATFLimit(uint16_t const power) {
 
@@ -545,19 +526,28 @@ float InverterATF::getATFLimit(uint16_t const power) {
     if (fPower >= _realPower[_size - 1]) { return 100.0f; }
 
     // check if the power is within the active flicker zone
-    // todo: consider to check if the inverters lower power limit is also within the flicker zone
     if (_activeFZ && (fPower >= _minFZ[_lowerIdxFZ]) && (fPower <= _maxFZ[_upperIdxFZ])) {
 
-        auto mid = (_minFZ[_lowerIdxFZ] + _maxFZ[_upperIdxFZ]) / 2.0f;
-        auto fzIndex = (fPower <= mid) ? _lowerIdxFZ : _upperIdxFZ;
-        auto fzLimit = indexToLimit(fzIndex);
+        bool useUpperBoundary = false;
+        auto lowerLimit = getLowerPowerLimit();
+        if ((lowerLimit >= _minFZ[_lowerIdxFZ]) && (lowerLimit <= _maxFZ[_upperIdxFZ])) {
+
+            // if the lower power limit is within the flicker zone, we use the upper index as the flicker zone limit
+            useUpperBoundary = true;
+        } else {
+
+            // else, we choose the closer boundary based on the current power
+            auto mid = (_minFZ[_lowerIdxFZ] + _maxFZ[_upperIdxFZ]) / 2.0f;
+            useUpperBoundary = fPower > mid;
+        }
 
         // to be sure the flicker zone is still correct, we must allow to use the
         // flicker zone boundaries from time to time
+        auto fzLimit = indexToLimit(useUpperBoundary ? _upperIdxFZ : _lowerIdxFZ);
         if ((millis() - _lastAllowedFZMillis) > (2 * 60 * 1000)) {
             _lastAllowedFZMillis = millis();
         } else {
-            fzLimit = (fPower <= mid) ? fzLimit - 0.1f : fzLimit + 0.1f;
+            fzLimit += useUpperBoundary ? 0.1f : -0.1f;
         }
         fzLimit = std::clamp(fzLimit, 0.0f, 100.0f);
 
@@ -797,7 +787,6 @@ void InverterATF::deserializeRT(JsonObject obj) {
             previous = current;
             ++idx;
         }
-        _cache = { 0, 0.0f };
         _state = InitState::RTD_INIT;
     }
 
@@ -949,7 +938,7 @@ void InverterATF::printATFReport(void) const {
     DTU_LOGV("");
     DTU_LOGV("Flicker zone details");
     size_t constexpr kFZColumnWidth = 6;
-    size_t constexpr kFZColumnMaxNr = 11;
+    size_t constexpr kFZColumnMaxNr = 10;
     size_t constexpr kFZRowMaxNr = 2;
     size_t constexpr kFZBufferSize = kFZColumnMaxNr * kFZColumnWidth + 10;
     char cBufferFZ[kFZBufferSize];

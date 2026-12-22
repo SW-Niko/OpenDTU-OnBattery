@@ -79,7 +79,7 @@ public:
                 _spInverter->SystemConfigPara()->getLastLimitCommandSuccess() == CMD_PENDING;
     }
 
-    uint16_t getLowerPowerLimit() const { return _config.LowerPowerLimit; }
+    uint16_t getLowerPowerLimit() const override { return _config.LowerPowerLimit; }
     uint16_t getUpperPowerLimit() const { return _config.UpperPowerLimit; }
 
     // indicates whether ATF is configured to be used
@@ -88,7 +88,7 @@ public:
     // update the ATF data with a new data pair of power and limit
     void updateATFData(void);
 
-    uint64_t getSerial() const { return _config.Serial; }
+    uint64_t getSerial() const override { return _config.Serial; }
     char const* getSerialStr() const { return _serialStr; }
     bool isBehindPowerMeter() const { return _config.IsBehindPowerMeter; }
 

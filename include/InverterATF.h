@@ -40,7 +40,7 @@ class InverterATF : public InterfaceProviderRT {
 
         // activate the ATF data structure
         // this method uses a unique lock
-        bool initATF(uint16_t const nomPower, uint64_t const serial);
+        bool initATF(uint16_t const nomPower);
 
         // move the ATF data into a temporary cache
         // returns true if the data was successfully moved, false otherwise
@@ -62,7 +62,7 @@ class InverterATF : public InterfaceProviderRT {
         void printATFReport(void) const;
 
         // returns the power for the given limit calculated according to the ATF data
-        // this method uses a shared/unique lock
+        // this method uses a shared lock
         uint16_t getATFPower(float const limit) const;
 
         // returns the limit for the given power calculated according to the ATF data
@@ -79,6 +79,10 @@ class InverterATF : public InterfaceProviderRT {
         String getIdRT() const override { return _serialRT; }
         void serializeRT(JsonObject root) const override;
         void deserializeRT(JsonObject obj) override;
+
+    protected:
+        virtual uint64_t getSerial() const = 0;
+        virtual uint16_t getLowerPowerLimit() const = 0;
 
     private:
         // calculate the average power based on the new value, the old value, and a weighting factor
@@ -126,7 +130,6 @@ class InverterATF : public InterfaceProviderRT {
         std::atomic<bool> _ready = false;               // false: ATF not active and no memory allocated for the data array
         std::atomic<bool> _registered = false;          // false: the provider is not registered in the RuntimeProvider
         InitState _state = InitState::OFF;              // indicates how the ATF data array was initialized
-        uint64_t _serial = 0;                           // serial number of the inverter as integer, used for identification
         char _serialRT[36] = "unknown";                 // serial number of the inverter as hex string, used for serialization
         char _serialPrefix[32] = "unknown";             // prefix used for logging, typically includes the inverter serial number
         static constexpr uint8_t _size = 101;           // Fixed size of the ATF data array, never NEVER change the size!
@@ -141,7 +144,6 @@ class InverterATF : public InterfaceProviderRT {
         float _cachedPower[2] = { 0.0f, 0.0f };         // cache for the last two power values used for averaging
         uint32_t _lastMeterTime = 0;                    // last timestamp of the power value [ms]
 
-        mutable std::pair<uint16_t, float> _cache;      // cache to avoid recalculations, first = power, second = limit
         mutable std::shared_mutex _mutex;               // mutex to protect the shared data
 
         uint16_t _faultCounter = 0;                     // counts the number of safety range check faults
