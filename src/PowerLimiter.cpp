@@ -719,7 +719,14 @@ uint16_t PowerLimiterClass::updateInverterLimits(uint16_t powerRequested,
     int32_t diff = powerRequested - producing;
 
     auto const& config = Configuration.get();
+
     uint16_t hysteresis = config.PowerLimiter.TargetPowerConsumptionHysteresis;
+    if (matchingInverters[0]->isBatteryPowered()) {
+
+        // special handling for battery-powered inverters
+        auto oGuardHysteresis = BatteryGuard.getHysteresis();
+        if (oGuardHysteresis.has_value()) { hysteresis = oGuardHysteresis.value(); } // high priority
+    }
 
     bool plural = matchingInverters.size() != 1;
     DTU_LOGD("requesting %d W from %d %s inverter%s currently "
@@ -759,7 +766,8 @@ uint16_t PowerLimiterClass::updateInverterLimits(uint16_t powerRequested,
 
         for (auto pInv : matchingInverters) {
             auto maxReduction = pInv->getMaxReductionWatts(allowStandby);
-            if (reduction >= hysteresis && maxReduction >= hysteresis) {
+            if (reduction > 0 && maxReduction > 0
+                    && reduction >= hysteresis && maxReduction >= hysteresis) {
                 reduction -= pInv->applyReduction(reduction, allowStandby);
             }
             covered += pInv->getExpectedOutputAcWatts();
@@ -775,7 +783,8 @@ uint16_t PowerLimiterClass::updateInverterLimits(uint16_t powerRequested,
 
         for (auto pInv : matchingInverters) {
             auto maxIncrease = pInv->getMaxIncreaseWatts();
-            if (increase >= hysteresis && maxIncrease >= hysteresis) {
+            if (increase > 0 && maxIncrease > 0
+                    && increase >= hysteresis && maxIncrease >= hysteresis) {
                 increase -= pInv->applyIncrease(increase);
             }
             covered += pInv->getExpectedOutputAcWatts();
