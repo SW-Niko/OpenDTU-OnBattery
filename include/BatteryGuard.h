@@ -42,6 +42,7 @@ class BatteryGuardClass : public InterfaceProviderRT {
         uint16_t calculatePowerLimit(uint16_t const requestedPower, uint16_t const nowPower, uint32_t const nowMillis);
         uint16_t calculatePowerLimitSmartBuffer(uint16_t const requestedPower) const;
         bool calculateRechargeHelper(void);
+        std::optional<uint16_t> getHysteresis(void);
 
         // public getter methods with shared lock
         void serializeInfo(JsonObject const& start) const;
@@ -66,6 +67,7 @@ class BatteryGuardClass : public InterfaceProviderRT {
 
         Task _fastLoopTask;                                 // Task (get the battery values)
         Task _slowLoopTask;                                 // every minute (recharge helper and print the reports)
+        std::atomic<bool> _runSlowLoopSoon = false;         // schedule the slow loop after configuration changes
         std::atomic<bool> _useBatteryGuard = false;         // "Battery Guard" On/Off
         std::atomic<bool> _useCurrentCompensation = false;  // "Battery Current Compensation" On/Off
         std::atomic<bool> _useStopVoltageLimiter = false;   // "Stop-Voltage Limiter" On/Off
@@ -129,7 +131,7 @@ class BatteryGuardClass : public InterfaceProviderRT {
         // Low Voltage Power Limiter: private members and methods
         enum class LState : uint8_t {
             OFF, IDLE, ERROR, LIMITING_DOWN, LIMITING_UP, LIMITING_TIMEOUT, LIMITING_TARGET, OUTDATED_MEASUREMENT,
-            REQUESTED_POWER_BELOW_LIMIT, LIMIT_MAX, STOP_NORMAL, STOP_EMERGENCY, STOP_DPL
+            REQUESTED_POWER_BELOW_LIMIT, LIMIT_MAX_BELOW, LIMIT_MAX, STOP_NORMAL, STOP_EMERGENCY, STOP_DPL
         };
         enum class QText : uint8_t { NODATA, EXCELLENT, GOOD, BAD, VERYBAD };
 
@@ -161,6 +163,7 @@ class BatteryGuardClass : public InterfaceProviderRT {
         size_t _safetyCounterMax = 0;                       // stores the maximum value of _safetyCounter
         bool _limitActive = false;                          // true if power is actual limited by the limiter
         bool _insideLimitArea = false;                      // true if limit < _upperPowerLimitConfig
+        bool _useNewLimitFlag = false;                      // true if the power limit has changed and needs to be applied
         size_t _qualityCounter = 0;                         // counts the power regulation steps
         size_t _safetyHitsCounter = 0;                      // counts the power regulation steps to the lower power limit
         float _halfOfTargetRange = 0.0f;                    // target range [V]
