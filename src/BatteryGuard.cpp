@@ -135,6 +135,7 @@ void BatteryGuardClass::updateSettings(UpdateSource const source) {
     if (_lState != LState::OFF && config.BatteryGuard.RechargeHelperEnabled && !config.BatteryGuard.UseVoltageThresholds) {
         _lState = LState::ERROR; // combination of "Stop-Voltage Limiter" and "Recharge Helper" with "SoC thresholds" doesn't make sense
     }
+    _useNewLimitFlag = false;
     _lowerPowerLimitOneInverter = 9999;
     uint16_t upperPowerSmart = 0;
     uint16_t upperPowerBattery = 0;
@@ -184,6 +185,8 @@ void BatteryGuardClass::updateSettings(UpdateSource const source) {
         _limitActive = false;
         _insideLimitArea = false;
     }
+
+    _runSlowLoopSoon = true;
 }
 
 
@@ -191,6 +194,8 @@ void BatteryGuardClass::updateSettings(UpdateSource const source) {
  * Normal loop, fetches the battery values (voltage, current and measurement time stamp) from the battery provider
  */
 void BatteryGuardClass::fastLoop(void) {
+
+    if (_runSlowLoopSoon.exchange(false)) { _slowLoopTask.forceNextIteration(); }
 
     if ((!_useBatteryGuard) || !Battery.getStats()->isVoltageValid() || !Battery.getStats()->isCurrentValid()) {
         return; // not enabled or stats not valid, we abort
@@ -695,7 +700,8 @@ std::optional<bool> BatteryGuardClass::isStopThresholdReached(bool const inState
         // we switch the inverter off when the power limit cannot be reduced further.
         // Note: It takes some time from the activation of the new inverter limit until we receive a
         // new valid battery voltage. we give the loop 15 seconds to react
-        if ((_lState == LState::LIMIT_MAX) && (15*1000 < (millis() - _lastAboveStopMillis))) {
+        if ((_lState == LState::LIMIT_MAX || _lState == LState::LIMIT_MAX_BELOW)
+            && (15*1000 < (millis() - _lastAboveStopMillis))) {
             stopReached = true;
         }
 
@@ -751,6 +757,21 @@ uint16_t BatteryGuardClass::calculatePowerLimit(uint16_t const requestedPower, u
 
 
 /*
+ * Returns the preferred hysteresis for the inverter power limit calculation, otherwise returns std::nullopt
+ * Note: This method may modify the internal flag '_useNewLimitFlag' to indicate that the new limit has been applied.
+ */
+std::optional<uint16_t> BatteryGuardClass::getHysteresis(void) {
+    std::unique_lock<std::shared_mutex> lock(_mutex);
+
+    if(_useNewLimitFlag) {
+        _useNewLimitFlag = false;
+        return 0; // use zero hysteresis
+    }
+    return std::nullopt; // modified hysteresis not needed
+}
+
+
+/*
  * Returns the maximum possible inverter power before the battery voltage falls below the "battery stop threshold"
  * or the "requested power". Whichever is lower. The calculation includes also the power from the solar charger.
  * requestedPower:  power we want to draw next from the battery + charger [W]
@@ -762,7 +783,7 @@ uint16_t BatteryGuardClass::calculateStopVoltagePowerLimit(uint16_t const reques
     auto stopVoltage = gVoltageStopThresholdUsed();
     auto upperPowerLimit = gUpperPowerLimitUsed();
     auto lastLimit = _stopLimitPower; // keep the last limit
-
+    _useNewLimitFlag = false;
 
     // we use a lambda function to avoid nested if-else statements
     auto cleanUp = [&](uint16_t backPower, LState const newState, bool quality) -> uint16_t {
@@ -781,11 +802,7 @@ uint16_t BatteryGuardClass::calculateStopVoltagePowerLimit(uint16_t const reques
         if (lastLimitAreaReached && !_insideLimitArea) {
             getLocalTime(&_limitStopTime, 5);  // we stop limiting
         }
-        _limitActive = (backPower < requestedPower) ? true : false;
-
-        // we do not modify the requested power, if the power is already below the lower power limit
-        // to avoid problems with other power regulation strategies
-        if (requestedPower < _lowerPowerLimitOneInverter) { backPower = requestedPower; }
+        _limitActive = backPower < requestedPower;
 
         // handle the regulation quality and the safety counter
         if (quality) { handleQualityCounter(); }
@@ -855,7 +872,9 @@ uint16_t BatteryGuardClass::calculateStopVoltagePowerLimit(uint16_t const reques
     }
 
     auto checkV = _battVoltage; // we use the instantaneous voltage for the limit calculation
-    if (!_limitActive || (_limitActive && ((checkV <= stopVoltage) || (checkV >= (stopVoltage + _halfOfTargetRange * 2.0f))))) {
+
+    // as long as the limit is active and the voltage is inside the target range, we don't need to recalculate the power limit
+    if (!_limitActive || (checkV <= stopVoltage) || (checkV >= (stopVoltage + _halfOfTargetRange * 2.0f))) {
 
         // we calculate the new power limit based on the current inverter AC power, the battery power and the charger power
         auto batteryDischargePower = _battVoltage * -_battCurrent; // discharge current is negative
@@ -885,6 +904,7 @@ uint16_t BatteryGuardClass::calculateStopVoltagePowerLimit(uint16_t const reques
     // safety feature: if we are still below the stop voltage after 3 regulation attempts, we use the lowest power value
     if (_safetyCounter >= 3) {
         _stopLimitPower = _lowerPowerLimitOneInverter;
+        _useNewLimitFlag = true;
         _safetyHitsCounter++;
     }
 
@@ -898,6 +918,15 @@ uint16_t BatteryGuardClass::calculateStopVoltagePowerLimit(uint16_t const reques
 
     // 2. We use the maximum limit, more limiting is not possible
     if (_stopLimitPower <= _lowerPowerLimitOneInverter) {
+        if (_stopLimitPower > requestedPower) {
+            // we do not modify the requested power, if the power is already below the lower power limit
+            // to avoid problems with other power regulation strategies
+            return cleanUp(requestedPower, LState::LIMIT_MAX_BELOW, true);
+        }
+        if ((lastLimit != _stopLimitPower)
+            || ((_lState != LState::LIMITING_DOWN) && (_lState != LState::LIMIT_MAX))) {
+            _useNewLimitFlag = true;
+        }
         return cleanUp(_stopLimitPower, LState::LIMIT_MAX, true);
     }
 
@@ -908,6 +937,7 @@ uint16_t BatteryGuardClass::calculateStopVoltagePowerLimit(uint16_t const reques
 
     // 4. We can keep the last limit
     if (_stopLimitPower == lastLimit) {
+        if (_lState == LState::REQUESTED_POWER_BELOW_LIMIT) _useNewLimitFlag = true;
         return cleanUp(_stopLimitPower, LState::LIMITING_TARGET, true);
     }
 
@@ -916,6 +946,7 @@ uint16_t BatteryGuardClass::calculateStopVoltagePowerLimit(uint16_t const reques
         _safetyCounter++;   // safety feature: we count the attemps to reach a voltage above the stop threshold
         _qualityCounter++;  // quality feature: we count the necessary regulation steps to reach the target
         _lastStepDownTime = nowMillis;
+        _useNewLimitFlag = true;
         return cleanUp(_stopLimitPower, LState::LIMITING_DOWN, false);
     }
 
@@ -927,6 +958,7 @@ uint16_t BatteryGuardClass::calculateStopVoltagePowerLimit(uint16_t const reques
 
     // 7. We can increase the limit. Note: we only reach this line if the timeout is over
     _qualityCounter++;  // quality feature: we count the necessary regulation steps to reach the target
+    _useNewLimitFlag = true;
     return cleanUp(_stopLimitPower, LState::LIMITING_UP, false);
 }
 
@@ -1064,7 +1096,7 @@ void BatteryGuardClass::printLimiterReport(void)
  * Returns a string according to the limiter state
  */
 frozen::string const& BatteryGuardClass::gLimiterStateText(BatteryGuardClass::LState state) const {
-    static const frozen::map<LState, frozen::string, 13> texts = {
+    static const frozen::map<LState, frozen::string, 14> texts = {
         { LState::OFF, "Off" },
         { LState::IDLE, "Idle" },
         { LState::ERROR, "Error" },
@@ -1074,6 +1106,7 @@ frozen::string const& BatteryGuardClass::gLimiterStateText(BatteryGuardClass::LS
         { LState::LIMITING_TARGET, "In target range" },
         { LState::OUTDATED_MEASUREMENT, "Waiting for newer battery values" },
         { LState::REQUESTED_POWER_BELOW_LIMIT, "Requested power below limit" },
+        { LState::LIMIT_MAX_BELOW, "Requested power below maximum limit" },
         { LState::LIMIT_MAX, "Maximum limit" },
         { LState::STOP_NORMAL, "Stopped by voltage limiter" },
         { LState::STOP_EMERGENCY, "Stopped by overtime" },
