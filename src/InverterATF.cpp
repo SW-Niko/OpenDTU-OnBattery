@@ -316,6 +316,7 @@ void InverterATF::setATFData(float const power, float const limit, uint32_t cons
     _cachedLimit[0] = limit;
     _cachedPower[1] = _cachedPower[0];
     _cachedPower[0] = power;
+    _cache = { 0, 0.0f } ; // reset the getATFPower() cache to force recalculation
 
     auto idxL = static_cast<uint8_t>(limit); // remove decimal part
     auto idxR = idxL;
@@ -487,10 +488,15 @@ uint16_t InverterATF::getATFPower(float const limit) const {
 
     if (!_ready.load()) { return 0; }
 
-    std::shared_lock<std::shared_mutex> slock(_mutex);
+    std::unique_lock<std::shared_mutex> ulock(_mutex);
+
     if (_realPower == nullptr) { return 0; }
     if (limit <= 0.0f) { return 0; }
     if (limit >= 100.0f) { return static_cast<uint16_t>(_realPower[_size - 1] + 0.5f); }
+
+    // shortcut, check the cache, if the new limit is the same as the last limit
+    // function is called repeatedly with the same limit, we save computation and logging by using the cached value
+    if (limit == _cache.second) { return _cache.first; }
 
     // limit is between 0 and 100, so we can safely convert to uint8_t
     // idx is between 0 and 99, so idx+1 is between 1 and 100, safe to access the array without further range checks
@@ -502,10 +508,12 @@ uint16_t InverterATF::getATFPower(float const limit) const {
         float m = (_realPower[idx + 1] - _realPower[idx]);   // 1% step
         power = _realPower[idx] + m * (limit - static_cast<float>(idx));
     }
-    auto result = static_cast<uint16_t>(power + 0.5f); // round to nearest integer
-    DTU_LOGD("given limit: %0.1f%%, calculated power: %uW", limit, result);
+    _cache.first = static_cast<uint16_t>(power + 0.5f); // round to nearest integer
+    _cache.second = limit;                              // store the new limit in the cache
 
-    return result;
+    DTU_LOGD("given limit: %0.1f%%, calculated power: %uW", _cache.second, _cache.first);
+
+    return _cache.first;
 }
 
 
@@ -787,6 +795,7 @@ void InverterATF::deserializeRT(JsonObject obj) {
             previous = current;
             ++idx;
         }
+        _cache = { 0, 0.0f };
         _state = InitState::RTD_INIT;
     }
 

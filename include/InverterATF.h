@@ -144,6 +144,7 @@ class InverterATF : public InterfaceProviderRT {
         float _cachedPower[2] = { 0.0f, 0.0f };         // cache for the last two power values used for averaging
         uint32_t _lastMeterTime = 0;                    // last timestamp of the power value [ms]
 
+        mutable std::pair<uint16_t, float> _cache;      // cache to avoid recalculations, first = power, second = limit
         mutable std::shared_mutex _mutex;               // mutex to protect the shared data
 
         uint16_t _faultCounter = 0;                     // counts the number of safety range check faults
