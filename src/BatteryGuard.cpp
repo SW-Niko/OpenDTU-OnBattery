@@ -184,6 +184,8 @@ void BatteryGuardClass::updateSettings(UpdateSource const source) {
         _limitActive = false;
         _insideLimitArea = false;
     }
+
+    _runSlowLoopSoon = true;
 }
 
 
@@ -191,6 +193,8 @@ void BatteryGuardClass::updateSettings(UpdateSource const source) {
  * Normal loop, fetches the battery values (voltage, current and measurement time stamp) from the battery provider
  */
 void BatteryGuardClass::fastLoop(void) {
+
+    if (_runSlowLoopSoon.exchange(false)) { _slowLoopTask.forceNextIteration(); }
 
     if ((!_useBatteryGuard) || !Battery.getStats()->isVoltageValid() || !Battery.getStats()->isCurrentValid()) {
         return; // not enabled or stats not valid, we abort
@@ -751,6 +755,19 @@ uint16_t BatteryGuardClass::calculatePowerLimit(uint16_t const requestedPower, u
 
 
 /*
+ * Returns the preferred hysteresis for the inverter power limit calculation, otherwise returns std::nullopt
+ */
+std::optional<uint16_t> BatteryGuardClass::getHysteresis(void) const {
+    std::shared_lock lock(_mutex);
+
+    if(_lState == LState::LIMIT_MAX || _lState == LState::LIMITING_DOWN || _lState == LState::LIMITING_UP) {
+        return 0; // use zero hysteresis
+    }
+    return std::nullopt; // modified hysteresis not needed
+}
+
+
+/*
  * Returns the maximum possible inverter power before the battery voltage falls below the "battery stop threshold"
  * or the "requested power". Whichever is lower. The calculation includes also the power from the solar charger.
  * requestedPower:  power we want to draw next from the battery + charger [W]
@@ -781,7 +798,7 @@ uint16_t BatteryGuardClass::calculateStopVoltagePowerLimit(uint16_t const reques
         if (lastLimitAreaReached && !_insideLimitArea) {
             getLocalTime(&_limitStopTime, 5);  // we stop limiting
         }
-        _limitActive = (backPower < requestedPower) ? true : false;
+        _limitActive = backPower < requestedPower;
 
         // we do not modify the requested power, if the power is already below the lower power limit
         // to avoid problems with other power regulation strategies
@@ -855,7 +872,9 @@ uint16_t BatteryGuardClass::calculateStopVoltagePowerLimit(uint16_t const reques
     }
 
     auto checkV = _battVoltage; // we use the instantaneous voltage for the limit calculation
-    if (!_limitActive || (_limitActive && ((checkV <= stopVoltage) || (checkV >= (stopVoltage + _halfOfTargetRange * 2.0f))))) {
+
+    // as long as the limit is active and the voltage is inside the target range, we don't need to recalculate the power limit
+    if (!_limitActive || (checkV <= stopVoltage) || (checkV >= (stopVoltage + _halfOfTargetRange * 2.0f))) {
 
         // we calculate the new power limit based on the current inverter AC power, the battery power and the charger power
         auto batteryDischargePower = _battVoltage * -_battCurrent; // discharge current is negative

@@ -52,6 +52,7 @@ class BatteryGuardClass : public InterfaceProviderRT {
         std::optional<float> getVoltageStartThreshold(void) const;
         std::optional<float> getSoCStopThreshold(void) const;
         std::optional<float> getSoCStartThreshold(void) const;
+        std::optional<uint16_t> getHysteresis(void) const;
         uint16_t getUpperPowerLimitUsed(void) const;
         bool isUseOfExcessiveSolarPowerAllowed(void) const;
         bool isRechargeHelperInStateStart(void) const { std::shared_lock lock(_mutex); return (_hState == HState::START); }
@@ -66,6 +67,7 @@ class BatteryGuardClass : public InterfaceProviderRT {
 
         Task _fastLoopTask;                                 // Task (get the battery values)
         Task _slowLoopTask;                                 // every minute (recharge helper and print the reports)
+        std::atomic<bool> _runSlowLoopSoon = false;         // schedule the slow loop after configuration changes
         std::atomic<bool> _useBatteryGuard = false;         // "Battery Guard" On/Off
         std::atomic<bool> _useCurrentCompensation = false;  // "Battery Current Compensation" On/Off
         std::atomic<bool> _useStopVoltageLimiter = false;   // "Stop-Voltage Limiter" On/Off
